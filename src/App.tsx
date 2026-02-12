@@ -60,9 +60,21 @@ function App() {
   const [error, setError] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
   const [sessionLoaded, setSessionLoaded] = useState(false)
-  const [viewFilter, setViewFilter] = useState<ViewFilter>('must_review')
+  const [viewFilter, setViewFilter] = useState<ViewFilter>('all')
   const [categories, setCategories] = useState<FileCategory[]>([])
   const diffViewerRef = useRef<DiffViewerHandle>(null)
+  const appliedInitialViewFilter = useRef(false)
+
+  // Default to must_review only when we have categories (categorization wasn't skipped)
+  useEffect(() => {
+    if (!sessionLoaded || categories.length === 0) {
+      if (!sessionLoaded) appliedInitialViewFilter.current = false
+      return
+    }
+    if (appliedInitialViewFilter.current) return
+    appliedInitialViewFilter.current = true
+    setViewFilter('must_review')
+  }, [sessionLoaded, categories.length])
 
   // Check for existing session on mount: server first, then restore from localStorage if needed
   useEffect(() => {
