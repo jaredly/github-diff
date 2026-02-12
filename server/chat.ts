@@ -303,12 +303,11 @@ async function createAcpSession(
 
     console.log(`ACP connected to ${config.name} (protocol v${initResult.protocolVersion})`)
 
-    // Create a new session with system prompt
-    // SECURITY: No working directory - this is a sandboxed code review assistant
+    // Create a new session
+    // Note: We pass context in each prompt, not via systemPrompt (which may not be supported)
     const sessionResult = await connection.newSession({
-      cwd: '/nonexistent', // No real directory access
-      mcpServers: [],
-      systemPrompt: systemContext
+      cwd: '/tmp', // Use temp dir - actual file access is blocked by our permission handler
+      mcpServers: []
     })
 
     console.log(`ACP session created: ${sessionResult.sessionId}`)
@@ -379,9 +378,12 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
 
 async function sendAcpPrompt(ws: WebSocket, session: AcpSession, message: string): Promise<void> {
   try {
+    // Include the full context with every prompt since ACP doesn't reliably support systemPrompt
+    const fullPrompt = `${session.context}\n\nUser question: ${message}`
+    
     const result = await session.connection.prompt({
       sessionId: session.sessionId,
-      prompt: [{ type: 'text', text: message }]
+      prompt: [{ type: 'text', text: fullPrompt }]
     })
 
     ws.send(JSON.stringify({ type: 'done', stopReason: result.stopReason }))
