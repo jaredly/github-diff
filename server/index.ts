@@ -396,28 +396,53 @@ app.post('/api/comment', async (req: Request<object, unknown, CreateCommentBody>
     
     const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${number}`) as PRResponse
     
-    // Create a pending review with this comment
-    // Using event: "PENDING" means the comment won't be visible until review is submitted
-    interface PendingReviewResponse {
+    // Check for existing pending review
+    interface ReviewResponse {
       id: number
-      body: string | null
       state: string
       user: { login: string }
     }
     
-    const review = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/reviews`, 'POST', {
-      commit_id: pr.head.sha,
-      event: 'PENDING',
-      comments: [{
+    const reviews = await ghApi(`/repos/${owner}/${repo}/pulls/${number}/reviews`) as ReviewResponse[]
+    const pendingReview = reviews.find(r => r.state === 'PENDING')
+    
+    let commentResult: { id: number }
+    
+    if (pendingReview) {
+      // Add comment to existing pending review
+      commentResult = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/comments`, 'POST', {
+        commit_id: pr.head.sha,
         path,
         line: parseInt(String(line)),
         side,
-        body
-      }]
-    }) as PendingReviewResponse
+        body,
+        pull_request_review_id: pendingReview.id
+      }) as { id: number }
+    } else {
+      // Create a new pending review with this comment
+      interface PendingReviewResponse {
+        id: number
+        body: string | null
+        state: string
+        user: { login: string }
+      }
+      
+      const review = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/reviews`, 'POST', {
+        commit_id: pr.head.sha,
+        event: 'PENDING',
+        comments: [{
+          path,
+          line: parseInt(String(line)),
+          side,
+          body
+        }]
+      }) as PendingReviewResponse
+      
+      commentResult = { id: review.id }
+    }
     
     res.json({
-      id: review.id,
+      id: commentResult.id,
       body,
       user: pr.user.login,
       createdAt: new Date().toISOString(),
