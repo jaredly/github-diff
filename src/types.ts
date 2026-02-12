@@ -51,6 +51,7 @@ export interface Comment {
   line: number
   side?: 'LEFT' | 'RIGHT'
   inReplyToId?: number
+  pending?: boolean
 }
 
 export interface GroupedComments {

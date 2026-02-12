@@ -166,6 +166,13 @@ class WebSocketAcpClient implements acp.Client {
         case 'agent_thought_chunk':
           // Could optionally show thinking
           break
+        case 'config_options_update':
+          // Forward config options updates to the client
+          this.ws.send(JSON.stringify({ 
+            type: 'config_options_update', 
+            configOptions: (update as { configOptions?: ConfigOption[] }).configOptions || []
+          }))
+          break
         default:
           break
       }
@@ -185,6 +192,23 @@ class WebSocketAcpClient implements acp.Client {
   }
 }
 
+// Config option types (from ACP)
+interface ConfigOptionValue {
+  value: string
+  name: string
+  description?: string
+}
+
+interface ConfigOption {
+  id: string
+  name: string
+  description?: string
+  category?: string
+  type: 'select'
+  currentValue: string
+  options: ConfigOptionValue[]
+}
+
 // Session types
 interface AcpSession {
   type: 'acp'
@@ -193,6 +217,7 @@ interface AcpSession {
   sessionId: string
   context: string
   agentId: string
+  configOptions: ConfigOption[]
 }
 
 interface CliSession {
@@ -316,7 +341,13 @@ async function createAcpSession(
       mcpServers: []
     })
 
+    // Extract config options from session result (if available)
+    const configOptions: ConfigOption[] = (sessionResult as { configOptions?: ConfigOption[] }).configOptions || []
+    
     console.log(`ACP session created: ${sessionResult.sessionId}`)
+    if (configOptions.length > 0) {
+      console.log(`   Config options: ${configOptions.map(o => o.id).join(', ')}`)
+    }
 
     const session: AcpSession = {
       type: 'acp',
@@ -324,7 +355,8 @@ async function createAcpSession(
       connection,
       sessionId: sessionResult.sessionId,
       context: systemContext,
-      agentId
+      agentId,
+      configOptions
     }
 
     sessions.set(ws, session)
@@ -332,7 +364,8 @@ async function createAcpSession(
     ws.send(JSON.stringify({
       type: 'session-created',
       agentName: config.name,
-      protocol: 'acp'
+      protocol: 'acp',
+      configOptions
     }))
 
   } catch (error) {
@@ -545,6 +578,54 @@ export function closeSession(ws: WebSocket): void {
 
 export function hasSession(ws: WebSocket): boolean {
   return sessions.has(ws)
+}
+
+// Set a config option for an ACP session
+export async function setConfigOption(
+  ws: WebSocket, 
+  configId: string, 
+  value: string
+): Promise<void> {
+  const session = sessions.get(ws)
+  if (!session || session.type !== 'acp') {
+    ws.send(JSON.stringify({ type: 'error', message: 'No ACP session active' }))
+    return
+  }
+
+  try {
+    // Call the ACP method to set config option
+    const result = await (session.connection as { setSessionConfigOption?: (params: {
+      sessionId: string
+      configId: string
+      value: string
+    }) => Promise<{ configOptions: ConfigOption[] }> }).setSessionConfigOption?.({
+      sessionId: session.sessionId,
+      configId,
+      value
+    })
+
+    if (result?.configOptions) {
+      session.configOptions = result.configOptions
+      ws.send(JSON.stringify({
+        type: 'config_options_update',
+        configOptions: result.configOptions
+      }))
+    }
+  } catch (error) {
+    ws.send(JSON.stringify({
+      type: 'error',
+      message: `Failed to set config: ${error instanceof Error ? error.message : 'Unknown error'}`
+    }))
+  }
+}
+
+// Get current config options for a session
+export function getConfigOptions(ws: WebSocket): ConfigOption[] {
+  const session = sessions.get(ws)
+  if (!session || session.type !== 'acp') {
+    return []
+  }
+  return session.configOptions
 }
 
 // Types for file categorization

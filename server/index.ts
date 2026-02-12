@@ -5,7 +5,7 @@ import { createServer as createHttpServer } from 'http'
 import parseDiff from 'parse-diff'
 import { execa } from 'execa'
 import { WebSocketServer, WebSocket } from 'ws'
-import { getAvailableAgents, createChatSession, sendPrompt, cancelPrompt, closeSession, categorizeFiles } from './chat.js'
+import { getAvailableAgents, createChatSession, sendPrompt, cancelPrompt, closeSession, categorizeFiles, setConfigOption } from './chat.js'
 
 // Types
 interface PRInfo {
@@ -266,7 +266,7 @@ app.get('/api/diff', (_req: Request, res: Response) => {
   })
 })
 
-// API: Get comments for files in the diff
+// API: Get comments for files in the diff (including pending review comments)
 app.get('/api/comments', async (_req: Request, res: Response) => {
   if (!session.prInfo) {
     res.status(400).json({ error: 'No PR loaded' })
@@ -275,9 +275,50 @@ app.get('/api/comments', async (_req: Request, res: Response) => {
   
   try {
     const { owner, repo, number } = session.prInfo
+    
+    // Fetch published comments
     const comments = await ghApi(`/repos/${owner}/${repo}/pulls/${number}/comments`) as CommentResponse[]
     
-    const relevantComments = comments.filter(c => session.diffFiles.includes(c.path))
+    // Also fetch pending reviews to get pending comments
+    interface ReviewResponse {
+      id: number
+      state: string
+      user: { login: string }
+    }
+    interface PendingCommentResponse {
+      id: number
+      body: string
+      path: string
+      line: number
+      original_line?: number
+      side: string
+      created_at: string
+      updated_at: string
+      user: { login: string }
+    }
+    
+    const reviews = await ghApi(`/repos/${owner}/${repo}/pulls/${number}/reviews`) as ReviewResponse[]
+    const pendingReviews = reviews.filter(r => r.state === 'PENDING')
+    
+    // Fetch comments from pending reviews
+    const pendingCommentsArrays = await Promise.all(
+      pendingReviews.map(async (review) => {
+        try {
+          return await ghApi(`/repos/${owner}/${repo}/pulls/${number}/reviews/${review.id}/comments`) as PendingCommentResponse[]
+        } catch {
+          return []
+        }
+      })
+    )
+    const pendingComments = pendingCommentsArrays.flat()
+    
+    // Combine and filter relevant comments
+    const allComments = [
+      ...comments.map(c => ({ ...c, pending: false })),
+      ...pendingComments.map(c => ({ ...c, pending: true }))
+    ]
+    
+    const relevantComments = allComments.filter(c => session.diffFiles.includes(c.path))
     
     const grouped: Record<string, Array<{
       id: number
@@ -289,6 +330,7 @@ app.get('/api/comments', async (_req: Request, res: Response) => {
       line: number
       side: string
       inReplyToId?: number
+      pending?: boolean
     }>> = {}
     
     for (const comment of relevantComments) {
@@ -305,11 +347,12 @@ app.get('/api/comments', async (_req: Request, res: Response) => {
         path: comment.path,
         line: comment.original_line || comment.line,
         side: comment.side,
-        inReplyToId: comment.in_reply_to_id
+        inReplyToId: (comment as CommentResponse).in_reply_to_id,
+        pending: (comment as { pending?: boolean }).pending
       })
     }
     
-    res.json({ comments: relevantComments, grouped })
+    res.json({ comments: relevantComments, grouped, hasPendingReview: pendingReviews.length > 0 })
   } catch (error) {
     console.error('Error fetching comments:', error)
     res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
@@ -334,6 +377,8 @@ interface CreateCommentResponse {
 }
 
 // API: Create a pending review comment
+// This creates comments as part of a pending review - they won't be visible until
+// the user submits the review on GitHub
 app.post('/api/comment', async (req: Request<object, unknown, CreateCommentBody>, res: Response) => {
   if (!session.prInfo) {
     res.status(400).json({ error: 'No PR loaded' })
@@ -351,25 +396,38 @@ app.post('/api/comment', async (req: Request<object, unknown, CreateCommentBody>
     
     const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${number}`) as PRResponse
     
-    const comment = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/comments`, 'POST', {
-      body,
+    // Create a pending review with this comment
+    // Using event: "PENDING" means the comment won't be visible until review is submitted
+    interface PendingReviewResponse {
+      id: number
+      body: string | null
+      state: string
+      user: { login: string }
+    }
+    
+    const review = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/reviews`, 'POST', {
       commit_id: pr.head.sha,
-      path,
-      line: parseInt(String(line)),
-      side
-    }) as CreateCommentResponse
+      event: 'PENDING',
+      comments: [{
+        path,
+        line: parseInt(String(line)),
+        side,
+        body
+      }]
+    }) as PendingReviewResponse
     
     res.json({
-      id: comment.id,
-      body: comment.body,
-      user: comment.user.login,
-      createdAt: comment.created_at,
-      path: comment.path,
-      line: comment.line,
-      side: comment.side
+      id: review.id,
+      body,
+      user: pr.user.login,
+      createdAt: new Date().toISOString(),
+      path,
+      line,
+      side,
+      pending: true
     })
   } catch (error) {
-    console.error('Error creating comment:', error)
+    console.error('Error creating pending review comment:', error)
     res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
   }
 })
@@ -521,6 +579,13 @@ async function start() {
           case 'disconnect': {
             closeSession(ws)
             ws.send(JSON.stringify({ type: 'disconnected' }))
+            break
+          }
+          
+          case 'set_config': {
+            // Set a config option for ACP sessions
+            const { configId, value } = message
+            await setConfigOption(ws, configId, value)
             break
           }
         }

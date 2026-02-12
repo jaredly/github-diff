@@ -8,6 +8,22 @@ interface Agent {
   type: 'acp' | 'cli'
 }
 
+interface ConfigOptionValue {
+  value: string
+  name: string
+  description?: string
+}
+
+interface ConfigOption {
+  id: string
+  name: string
+  description?: string
+  category?: string
+  type: 'select'
+  currentValue: string
+  options: ConfigOptionValue[]
+}
+
 interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
@@ -108,6 +124,7 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
   const [sending, setSending] = useState(false)
   const [panelHeight, setPanelHeight] = useState(DEFAULT_HEIGHT)
   const [isDragging, setIsDragging] = useState(false)
+  const [configOptions, setConfigOptions] = useState<ConfigOption[]>([])
   const wsRef = useRef<WebSocket | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -242,6 +259,12 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
         case 'session-created':
           setConnected(true)
           setConnecting(false)
+          // Capture config options if available (ACP)
+          if (data.configOptions) {
+            setConfigOptions(data.configOptions)
+          } else {
+            setConfigOptions([])
+          }
           // Append connection message to existing history
           setMessages(prev => [...prev, {
             id: crypto.randomUUID(),
@@ -249,6 +272,13 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
             content: `Connected to ${data.agentName}. Ask me anything about the diff!`,
             timestamp: new Date().toISOString()
           }])
+          break
+          
+        case 'config_options_update':
+          // Update config options when agent sends changes
+          if (data.configOptions) {
+            setConfigOptions(data.configOptions)
+          }
           break
           
         case 'chunk':
@@ -383,6 +413,18 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
       wsRef.current = null
     }
     setConnected(false)
+    setConfigOptions([])
+  }, [])
+
+  // Change a config option (e.g., model selection)
+  const setConfigOption = useCallback((configId: string, value: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({
+        type: 'set_config',
+        configId,
+        value
+      }))
+    }
   }, [])
 
   // Create a new conversation
@@ -517,6 +559,29 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
           <span className="font-semibold">AI Assistant</span>
           {connected && (
             <span className="badge badge-success badge-sm">Connected</span>
+          )}
+          
+          {/* Config options (model selector, etc.) - shown when connected */}
+          {connected && configOptions.length > 0 && (
+            <div className="flex items-center gap-2 ml-2 border-l border-base-content/20 pl-2">
+              {configOptions.map(option => (
+                <div key={option.id} className="flex items-center gap-1">
+                  <span className="text-xs text-base-content/60">{option.name}:</span>
+                  <select
+                    className="select select-xs select-bordered"
+                    value={option.currentValue}
+                    onChange={(e) => setConfigOption(option.id, e.target.value)}
+                    title={option.description}
+                  >
+                    {option.options.map(opt => (
+                      <option key={opt.value} value={opt.value} title={opt.description}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
+            </div>
           )}
           
           {/* Conversation selector */}
