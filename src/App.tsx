@@ -5,6 +5,44 @@ import ChatPanel from './components/ChatPanel'
 import ImportView from './components/ImportView'
 import type { PRInfo, DiffResponse, CommentsResponse, FileBucket, FileCategory } from './types'
 
+const SESSION_STORAGE_KEY = 'github-diff-session'
+
+interface StoredSession {
+  prUrl: string | null
+  categories: FileCategory[]
+  categorized: boolean
+}
+
+function loadSessionFromStorage(): StoredSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY)
+    if (!raw) return null
+    const data = JSON.parse(raw) as StoredSession
+    if (data && typeof data.prUrl === 'string' && Array.isArray(data.categories)) {
+      return { prUrl: data.prUrl, categories: data.categories, categorized: Boolean(data.categorized) }
+    }
+  } catch {
+    // ignore
+  }
+  return null
+}
+
+function saveSessionToStorage(s: StoredSession): void {
+  try {
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(s))
+  } catch {
+    // ignore
+  }
+}
+
+function clearSessionFromStorage(): void {
+  try {
+    localStorage.removeItem(SESSION_STORAGE_KEY)
+  } catch {
+    // ignore
+  }
+}
+
 // Get display path handling /dev/null
 function getDisplayPath(file: { from: string; to: string }): string {
   if (file.to === '/dev/null' || !file.to) return file.from
@@ -26,16 +64,39 @@ function App() {
   const [categories, setCategories] = useState<FileCategory[]>([])
   const diffViewerRef = useRef<DiffViewerHandle>(null)
 
-  // Check for existing session on mount
+  // Check for existing session on mount: server first, then restore from localStorage if needed
   useEffect(() => {
     async function checkSession() {
       try {
         const res = await fetch('/api/session')
         const data = await res.json()
-        
+
         if (data.loaded) {
           setSessionLoaded(true)
           setCategories(data.categories || [])
+          await fetchData()
+          return
+        }
+
+        const stored = loadSessionFromStorage()
+        if (stored?.prUrl) {
+          const importRes = await fetch('/api/import', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prUrl: stored.prUrl })
+          })
+          if (!importRes.ok) {
+            setLoading(false)
+            return
+          }
+          if (stored.categories?.length) {
+            await fetch('/api/set-categories', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ categories: stored.categories })
+            })
+          }
+          setSessionLoaded(true)
           await fetchData()
         } else {
           setLoading(false)
@@ -45,7 +106,7 @@ function App() {
         setLoading(false)
       }
     }
-    
+
     checkSession()
   }, [])
 
@@ -62,10 +123,15 @@ function App() {
       setPrInfo(prRes)
       setDiff(diffRes)
       setComments(commentsRes)
-      
-      if (diffRes.categories) {
-        setCategories(diffRes.categories)
-      }
+
+      const cats = diffRes.categories ?? []
+      if (cats.length) setCategories(cats)
+
+      saveSessionToStorage({
+        prUrl: prRes?.url ?? null,
+        categories: cats,
+        categorized: cats.length > 0
+      })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error')
     } finally {
@@ -147,6 +213,7 @@ function App() {
   const handleClearSession = async () => {
     try {
       await fetch('/api/clear', { method: 'POST' })
+      clearSessionFromStorage()
       setPrInfo(null)
       setDiff(null)
       setComments({ comments: [], grouped: {} })

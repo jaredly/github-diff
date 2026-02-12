@@ -72,7 +72,7 @@ interface SessionState {
   categorized: boolean
 }
 
-// Session state - will be populated when user imports a PR
+// Session state - in memory only; client persists prUrl + categories in localStorage
 let session: SessionState = {
   prInfo: null,
   diffContent: '',
@@ -216,7 +216,7 @@ app.post('/api/import', async (req: Request, res: Response) => {
     }
     
     console.log(`   ✅ Loaded ${diffFiles.length} files`)
-    
+
     res.json({
       success: true,
       prInfo: session.prInfo,
@@ -563,6 +563,22 @@ app.post('/api/reply', async (req: Request<object, unknown, ReplyBody>, res: Res
 // API: Get available AI agents
 app.get('/api/agents', (_req: Request, res: Response) => {
   res.json(getAvailableAgents())
+})
+
+// API: Set categories (used when restoring session from localStorage)
+app.post('/api/set-categories', (req: Request, res: Response) => {
+  if (!session.prInfo) {
+    res.status(400).json({ error: 'No PR loaded' })
+    return
+  }
+  const { categories: cats } = req.body as { categories?: FileCategory[] }
+  if (!Array.isArray(cats)) {
+    res.status(400).json({ error: 'Missing or invalid categories array' })
+    return
+  }
+  session.categories = cats
+  session.categorized = cats.length > 0
+  res.json({ success: true, categories: session.categories })
 })
 
 // API: Clear session (unload PR)
