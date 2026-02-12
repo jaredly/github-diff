@@ -340,7 +340,7 @@ async function start() {
             }
             
             // Pass conversation history for context continuity
-            createChatSession(ws, agentId, contextDiff, prInfoForChat, conversationHistory || [])
+            await createChatSession(ws, agentId, contextDiff, prInfoForChat, conversationHistory || [])
             break
           }
           
@@ -352,7 +352,7 @@ async function start() {
           
           case 'cancel': {
             // Cancel ongoing prompt
-            cancelPrompt(ws)
+            await cancelPrompt(ws)
             break
           }
           

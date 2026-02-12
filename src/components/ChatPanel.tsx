@@ -5,6 +5,7 @@ import type { PRInfo } from '../types'
 interface Agent {
   id: string
   name: string
+  type: 'acp' | 'cli'
 }
 
 interface Message {
@@ -278,6 +279,25 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
             return prev
           })
           break
+
+        case 'tool_call':
+          // ACP: Agent is using a tool
+          setMessages(prev => {
+            const lastMsg = prev[prev.length - 1]
+            if (lastMsg?.role === 'assistant' && lastMsg.id.startsWith('streaming-')) {
+              const toolInfo = `\n\n*🔧 ${data.title}...*`
+              return [
+                ...prev.slice(0, -1),
+                { ...lastMsg, content: lastMsg.content + toolInfo }
+              ]
+            }
+            return prev
+          })
+          break
+
+        case 'tool_call_update':
+          // ACP: Tool call status update (could show completion)
+          break
           
         case 'cancelled':
           setSending(false)
@@ -287,7 +307,7 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
               if (lastMsg.content) {
                 return [
                   ...prev.slice(0, -1),
-                  { ...lastMsg, id: crypto.randomUUID(), content: lastMsg.content + ' [cancelled]' }
+                  { ...lastMsg, id: crypto.randomUUID(), content: lastMsg.content + '\n\n*[stopped]*' }
                 ]
               }
               // Remove empty streaming message
@@ -295,6 +315,10 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
             }
             return prev
           })
+          // If ACP session was killed, we need to reconnect
+          if (data.needsReconnect) {
+            setConnected(false)
+          }
           break
           
         case 'error':
@@ -420,10 +444,19 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
     setInput('')
   }, [input, sending])
 
+  const stopGeneration = useCallback(() => {
+    if (wsRef.current && sending) {
+      wsRef.current.send(JSON.stringify({ type: 'cancel' }))
+    }
+  }, [sending])
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       sendMessage()
+    } else if (e.key === 'Escape' && sending) {
+      e.preventDefault()
+      stopGeneration()
     }
   }
 
@@ -590,7 +623,9 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
                   disabled={connecting}
                 >
                   {agents.map(agent => (
-                    <option key={agent.id} value={agent.id}>{agent.name}</option>
+                    <option key={agent.id} value={agent.id}>
+                      {agent.name} {agent.type === 'acp' ? '(ACP)' : '(CLI)'}
+                    </option>
                   ))}
                 </select>
               )}
@@ -692,17 +727,26 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
                 disabled={sending}
                 rows={1}
               />
-              <button
-                className="btn btn-primary"
-                onClick={sendMessage}
-                disabled={!input.trim() || sending}
-              >
-                {sending ? (
-                  <span className="loading loading-spinner loading-sm"></span>
-                ) : (
-                  'Send'
-                )}
-              </button>
+              {sending ? (
+                <button
+                  className="btn btn-error"
+                  onClick={stopGeneration}
+                  title="Stop generation"
+                >
+                  <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                    <rect x="5" y="5" width="10" height="10" rx="1" />
+                  </svg>
+                  Stop
+                </button>
+              ) : (
+                <button
+                  className="btn btn-primary"
+                  onClick={sendMessage}
+                  disabled={!input.trim()}
+                >
+                  Send
+                </button>
+              )}
             </div>
           </div>
         </>

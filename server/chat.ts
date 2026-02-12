@@ -1,26 +1,53 @@
 import { ChildProcess, spawn, spawnSync } from 'child_process'
+import { Writable, Readable } from 'stream'
 import type { WebSocket } from 'ws'
+import * as acp from '@agentclientprotocol/sdk'
 
-interface AgentConfig {
+// Agent configuration
+interface BaseAgentConfig {
   name: string
   command: string
+}
+
+interface AcpAgentConfig extends BaseAgentConfig {
+  type: 'acp'
   args: string[]
-  // How to pass the prompt: 'stdin' pipes to stdin, 'arg' appends as final argument
+}
+
+interface CliAgentConfig extends BaseAgentConfig {
+  type: 'cli'
+  args: string[]
   promptMode: 'stdin' | 'arg'
 }
 
+type AgentConfig = AcpAgentConfig | CliAgentConfig
+
 const AGENTS: Record<string, AgentConfig> = {
   'claude': {
+    type: 'acp',
     name: 'Claude Code',
     command: 'claude',
-    args: ['-p'], // -p for print mode (non-interactive)
+    args: ['--acp'] // ACP mode
+  },
+  'claude-cli': {
+    type: 'cli',
+    name: 'Claude Code (CLI)',
+    command: 'claude',
+    args: ['-p'], // Print mode fallback
     promptMode: 'stdin'
   },
-  'codex': {
-    name: 'Codex CLI',
+  'codex-acp': {
+    type: 'acp',
+    name: 'Codex',
+    command: 'codex-acp', // ACP adapter from https://github.com/zed-industries/codex-acp
+    args: []
+  },
+  'codex-cli': {
+    type: 'cli',
+    name: 'Codex (CLI)',
     command: 'codex',
-    args: ['exec', '--full-auto'], // exec subcommand for non-interactive use
-    promptMode: 'arg' // prompt goes as final positional argument
+    args: ['exec', '--full-auto'],
+    promptMode: 'arg'
   }
 }
 
@@ -39,12 +66,96 @@ interface ChatMessage {
   content: string
 }
 
-interface ChatSession {
+// ACP Client that forwards updates to WebSocket
+class WebSocketAcpClient implements acp.Client {
+  constructor(private ws: WebSocket) {}
+
+  async requestPermission(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
+    // For now, auto-approve with the first "allow" option, or deny if none
+    const allowOption = params.options.find(o => o.kind === 'allow' || o.kind === 'allow_all')
+    if (allowOption) {
+      return {
+        outcome: {
+          outcome: 'selected',
+          optionId: allowOption.optionId
+        }
+      }
+    }
+    // If no allow option, select the first one (might be deny)
+    return {
+      outcome: {
+        outcome: 'selected',
+        optionId: params.options[0].optionId
+      }
+    }
+  }
+
+  async sessionUpdate(params: acp.SessionNotification): Promise<void> {
+    const update = params.update
+
+    try {
+      switch (update.sessionUpdate) {
+        case 'agent_message_chunk':
+          if (update.content.type === 'text') {
+            this.ws.send(JSON.stringify({ type: 'chunk', content: update.content.text }))
+          }
+          break
+        case 'tool_call':
+          // Optionally notify about tool calls
+          this.ws.send(JSON.stringify({ 
+            type: 'tool_call', 
+            title: update.title, 
+            status: update.status 
+          }))
+          break
+        case 'tool_call_update':
+          this.ws.send(JSON.stringify({ 
+            type: 'tool_call_update', 
+            toolCallId: update.toolCallId,
+            status: update.status 
+          }))
+          break
+        case 'agent_thought_chunk':
+          // Could optionally show thinking
+          break
+        default:
+          break
+      }
+    } catch {
+      // WebSocket may be closed
+    }
+  }
+
+  async writeTextFile(_params: acp.WriteTextFileRequest): Promise<acp.WriteTextFileResponse> {
+    // Don't allow file writes from this context
+    return {}
+  }
+
+  async readTextFile(_params: acp.ReadTextFileRequest): Promise<acp.ReadTextFileResponse> {
+    // Don't allow file reads from this context
+    return { content: '' }
+  }
+}
+
+// Session types
+interface AcpSession {
+  type: 'acp'
+  process: ChildProcess
+  connection: acp.ClientSideConnection
+  sessionId: string
+  context: string
+  agentId: string
+}
+
+interface CliSession {
+  type: 'cli'
   process: ChildProcess | null
   context: string
   conversationHistory: ChatMessage[]
   agentId: string
 }
+
+type ChatSession = AcpSession | CliSession
 
 // Active sessions by websocket
 const sessions = new Map<WebSocket, ChatSession>()
@@ -55,17 +166,18 @@ export function getAvailableAgents() {
     .map(([id, config]) => ({
       id,
       name: config.name,
+      type: config.type,
       available: true
     }))
 }
 
-export function createChatSession(
+export async function createChatSession(
   ws: WebSocket,
   agentId: string,
   diffContext: string,
   prInfo: { owner: string; repo: string; number: number; title: string },
   conversationHistory: ChatMessage[] = []
-): void {
+): Promise<void> {
   const agentConfig = AGENTS[agentId]
   if (!agentConfig) {
     ws.send(JSON.stringify({ type: 'error', message: `Unknown agent: ${agentId}` }))
@@ -103,18 +215,103 @@ Be concise and focus on what's relevant to the specific changes shown.`
     systemContext += `\n--- End of previous conversation ---\n\nPlease continue helping with the code review, keeping the above conversation in mind.`
   }
 
-  const session: ChatSession = {
+  if (agentConfig.type === 'acp') {
+    await createAcpSession(ws, agentId, agentConfig, systemContext)
+  } else {
+    createCliSession(ws, agentId, agentConfig, systemContext, relevantHistory)
+  }
+}
+
+async function createAcpSession(
+  ws: WebSocket,
+  agentId: string,
+  config: AcpAgentConfig,
+  systemContext: string
+): Promise<void> {
+  try {
+    // Spawn the agent process
+    const proc = spawn(config.command, config.args, {
+      stdio: ['pipe', 'pipe', 'inherit']
+    })
+
+    // Create streams for ACP communication
+    const input = Writable.toWeb(proc.stdin!) as WritableStream<Uint8Array>
+    const output = Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>
+
+    // Create ACP client and connection
+    const client = new WebSocketAcpClient(ws)
+    const stream = acp.ndJsonStream(input, output)
+    const connection = new acp.ClientSideConnection(() => client, stream)
+
+    // Initialize the connection
+    const initResult = await connection.initialize({
+      protocolVersion: acp.PROTOCOL_VERSION,
+      clientCapabilities: {
+        fs: {
+          readTextFile: false,
+          writeTextFile: false
+        }
+      }
+    })
+
+    console.log(`ACP connected to ${config.name} (protocol v${initResult.protocolVersion})`)
+
+    // Create a new session with system prompt
+    const sessionResult = await connection.newSession({
+      cwd: process.cwd(),
+      mcpServers: [],
+      systemPrompt: systemContext
+    })
+
+    console.log(`ACP session created: ${sessionResult.sessionId}`)
+
+    const session: AcpSession = {
+      type: 'acp',
+      process: proc,
+      connection,
+      sessionId: sessionResult.sessionId,
+      context: systemContext,
+      agentId
+    }
+
+    sessions.set(ws, session)
+
+    ws.send(JSON.stringify({
+      type: 'session-created',
+      agentName: config.name,
+      protocol: 'acp'
+    }))
+
+  } catch (error) {
+    console.error('ACP connection failed:', error)
+    ws.send(JSON.stringify({
+      type: 'error',
+      message: `Failed to connect via ACP: ${error instanceof Error ? error.message : 'Unknown error'}`
+    }))
+  }
+}
+
+function createCliSession(
+  ws: WebSocket,
+  agentId: string,
+  config: CliAgentConfig,
+  systemContext: string,
+  conversationHistory: ChatMessage[]
+): void {
+  const session: CliSession = {
+    type: 'cli',
     process: null,
     context: systemContext,
-    conversationHistory: relevantHistory,
+    conversationHistory,
     agentId
   }
 
   sessions.set(ws, session)
 
-  ws.send(JSON.stringify({ 
-    type: 'session-created', 
-    agentName: agentConfig.name
+  ws.send(JSON.stringify({
+    type: 'session-created',
+    agentName: config.name,
+    protocol: 'cli'
   }))
 }
 
@@ -125,7 +322,31 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
     return
   }
 
-  const agentConfig = AGENTS[session.agentId]
+  if (session.type === 'acp') {
+    await sendAcpPrompt(ws, session, message)
+  } else {
+    await sendCliPrompt(ws, session, message)
+  }
+}
+
+async function sendAcpPrompt(ws: WebSocket, session: AcpSession, message: string): Promise<void> {
+  try {
+    const result = await session.connection.prompt({
+      sessionId: session.sessionId,
+      prompt: [{ type: 'text', text: message }]
+    })
+
+    ws.send(JSON.stringify({ type: 'done', stopReason: result.stopReason }))
+  } catch (error) {
+    ws.send(JSON.stringify({
+      type: 'error',
+      message: error instanceof Error ? error.message : 'ACP prompt failed'
+    }))
+  }
+}
+
+async function sendCliPrompt(ws: WebSocket, session: CliSession, message: string): Promise<void> {
+  const agentConfig = AGENTS[session.agentId] as CliAgentConfig
   if (!agentConfig) {
     ws.send(JSON.stringify({ type: 'error', message: 'Invalid agent' }))
     return
@@ -137,12 +358,12 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
   try {
     // Spawn the CLI process - handle different prompt modes
     const args = [...agentConfig.args]
-    
+
     // For 'arg' mode, append the prompt as the final argument
     if (agentConfig.promptMode === 'arg') {
       args.push(fullPrompt)
     }
-    
+
     const proc = spawn(agentConfig.command, args, {
       stdio: agentConfig.promptMode === 'stdin' ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe']
     })
@@ -182,16 +403,16 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
     // Handle process completion
     proc.on('close', (code) => {
       session.process = null
-      
+
       if (hasError) return // Already sent error
-      
+
       try {
         if (code === 0) {
           ws.send(JSON.stringify({ type: 'done', content: outputBuffer }))
         } else {
-          ws.send(JSON.stringify({ 
-            type: 'error', 
-            message: errorBuffer || `Process exited with code ${code}` 
+          ws.send(JSON.stringify({
+            type: 'error',
+            message: errorBuffer || `Process exited with code ${code}`
           }))
         }
       } catch {
@@ -203,8 +424,8 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
       session.process = null
       hasError = true
       try {
-        ws.send(JSON.stringify({ 
-          type: 'error', 
+        ws.send(JSON.stringify({
+          type: 'error',
           message: `Failed to start ${agentConfig.name}: ${err.message}. Make sure '${agentConfig.command}' is installed and in your PATH.`
         }))
       } catch {
@@ -224,9 +445,9 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
 
   } catch (error) {
     try {
-      ws.send(JSON.stringify({ 
-        type: 'error', 
-        message: error instanceof Error ? error.message : 'Unknown error' 
+      ws.send(JSON.stringify({
+        type: 'error',
+        message: error instanceof Error ? error.message : 'Unknown error'
       }))
     } catch {
       // WebSocket may be closed
@@ -234,9 +455,20 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
   }
 }
 
-export function cancelPrompt(ws: WebSocket): void {
+export async function cancelPrompt(ws: WebSocket): Promise<void> {
   const session = sessions.get(ws)
-  if (session?.process) {
+  if (!session) return
+
+  if (session.type === 'acp') {
+    // Kill the ACP process - it will need to be restarted for next prompt
+    try {
+      session.process.kill('SIGTERM')
+    } catch {
+      // Process may already be dead
+    }
+    sessions.delete(ws)
+    ws.send(JSON.stringify({ type: 'cancelled', needsReconnect: true }))
+  } else if (session.process) {
     session.process.kill('SIGTERM')
     session.process = null
     ws.send(JSON.stringify({ type: 'cancelled' }))
@@ -246,7 +478,9 @@ export function cancelPrompt(ws: WebSocket): void {
 export function closeSession(ws: WebSocket): void {
   const session = sessions.get(ws)
   if (session) {
-    if (session.process) {
+    if (session.type === 'acp') {
+      session.process.kill('SIGTERM')
+    } else if (session.process) {
       session.process.kill('SIGTERM')
     }
     sessions.delete(ws)

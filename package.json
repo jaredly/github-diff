@@ -13,6 +13,7 @@
         ]
     },
     "dependencies": {
+        "@agentclientprotocol/sdk": "^0.14.1",
         "cors": "^2.8.5",
         "daisyui": "^4.12.14",
         "execa": "^9.5.2",
