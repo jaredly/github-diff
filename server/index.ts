@@ -1,4 +1,4 @@
-import express from 'express'
+import express, { Request, Response } from 'express'
 import cors from 'cors'
 import { createServer as createViteServer } from 'vite'
 import { readFileSync, existsSync } from 'fs'
@@ -48,11 +48,8 @@ const app = express()
 app.use(cors())
 app.use(express.json())
 
-// Store for pending review ID
-let pendingReviewId = null
-
 // Helper to run gh CLI commands
-async function ghApi(endpoint, method = 'GET', data = null) {
+async function ghApi(endpoint: string, method = 'GET', data: Record<string, string> | null = null): Promise<unknown> {
   const args = ['api', endpoint, '-H', 'Accept: application/vnd.github+json']
   
   if (method !== 'GET') {
@@ -70,16 +67,38 @@ async function ghApi(endpoint, method = 'GET', data = null) {
 }
 
 // Helper to run gh CLI with raw JSON body
-async function ghApiRaw(endpoint, method, body) {
+async function ghApiRaw(endpoint: string, method: string, body: unknown): Promise<unknown> {
   const args = ['api', endpoint, '-H', 'Accept: application/vnd.github+json', '-X', method, '--input', '-']
   const result = await execa('gh', args, { input: JSON.stringify(body) })
   return JSON.parse(result.stdout)
 }
 
+interface PRResponse {
+  title: string
+  body: string | null
+  state: string
+  user: { login: string }
+  head: { sha: string }
+  base: { sha: string }
+}
+
+interface CommentResponse {
+  id: number
+  body: string
+  user: { login: string }
+  created_at: string
+  updated_at: string
+  path: string
+  line: number
+  original_line?: number
+  side: string
+  in_reply_to_id?: number
+}
+
 // API: Get PR info
-app.get('/api/pr-info', async (req, res) => {
+app.get('/api/pr-info', async (_req: Request, res: Response) => {
   try {
-    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`)
+    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`) as PRResponse
     res.json({
       owner,
       repo,
@@ -94,12 +113,12 @@ app.get('/api/pr-info', async (req, res) => {
     })
   } catch (error) {
     console.error('Error fetching PR info:', error)
-    res.status(500).json({ error: error.message })
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
   }
 })
 
 // API: Get diff
-app.get('/api/diff', (req, res) => {
+app.get('/api/diff', (_req: Request, res: Response) => {
   res.json({
     raw: diffContent,
     parsed: parsedDiff,
@@ -108,16 +127,24 @@ app.get('/api/diff', (req, res) => {
 })
 
 // API: Get comments for files in the diff
-app.get('/api/comments', async (req, res) => {
+app.get('/api/comments', async (_req: Request, res: Response) => {
   try {
-    // Get all review comments on the PR
-    const comments = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}/comments`)
+    const comments = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}/comments`) as CommentResponse[]
     
-    // Filter to only comments on files in our diff
     const relevantComments = comments.filter(c => diffFiles.includes(c.path))
     
-    // Group by file and line
-    const grouped = {}
+    const grouped: Record<string, Array<{
+      id: number
+      body: string
+      user: string
+      createdAt: string
+      updatedAt: string
+      path: string
+      line: number
+      side: string
+      inReplyToId?: number
+    }>> = {}
+    
     for (const comment of relevantComments) {
       const key = `${comment.path}:${comment.original_line || comment.line}`
       if (!grouped[key]) {
@@ -139,62 +166,46 @@ app.get('/api/comments', async (req, res) => {
     res.json({ comments: relevantComments, grouped })
   } catch (error) {
     console.error('Error fetching comments:', error)
-    res.status(500).json({ error: error.message })
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
   }
 })
 
-// API: Get or create pending review
-async function getOrCreatePendingReview() {
-  if (pendingReviewId) {
-    return pendingReviewId
-  }
-  
-  try {
-    // Check for existing pending review
-    const reviews = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}/reviews`)
-    const pending = reviews.find(r => r.state === 'PENDING')
-    
-    if (pending) {
-      pendingReviewId = pending.id
-      return pendingReviewId
-    }
-    
-    // Create new pending review
-    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`)
-    const newReview = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${prNumber}/reviews`, 'POST', {
-      commit_id: pr.head.sha,
-      body: '',
-      event: 'PENDING'
-    })
-    
-    pendingReviewId = newReview.id
-    return pendingReviewId
-  } catch (error) {
-    console.error('Error getting/creating pending review:', error)
-    throw error
-  }
+interface CreateCommentBody {
+  path: string
+  line: number
+  body: string
+  side?: string
+}
+
+interface CreateCommentResponse {
+  id: number
+  body: string
+  user: { login: string }
+  created_at: string
+  path: string
+  line: number
+  side: string
 }
 
 // API: Create a pending review comment
-app.post('/api/comment', async (req, res) => {
+app.post('/api/comment', async (req: Request<object, unknown, CreateCommentBody>, res: Response) => {
   try {
     const { path, line, body, side = 'RIGHT' } = req.body
     
     if (!path || !line || !body) {
-      return res.status(400).json({ error: 'Missing required fields: path, line, body' })
+      res.status(400).json({ error: 'Missing required fields: path, line, body' })
+      return
     }
     
-    // Get the PR to get the commit SHA
-    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`)
+    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`) as PRResponse
     
-    // Create comment as part of a pending review
     const comment = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${prNumber}/comments`, 'POST', {
       body,
       commit_id: pr.head.sha,
       path,
-      line: parseInt(line),
+      line: parseInt(String(line)),
       side
-    })
+    }) as CreateCommentResponse
     
     res.json({
       id: comment.id,
@@ -207,22 +218,37 @@ app.post('/api/comment', async (req, res) => {
     })
   } catch (error) {
     console.error('Error creating comment:', error)
-    res.status(500).json({ error: error.message })
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
   }
 })
 
+interface ReplyBody {
+  commentId: number
+  body: string
+}
+
+interface ReplyResponse {
+  id: number
+  body: string
+  user: { login: string }
+  created_at: string
+  path: string
+  line: number
+}
+
 // API: Reply to a comment
-app.post('/api/reply', async (req, res) => {
+app.post('/api/reply', async (req: Request<object, unknown, ReplyBody>, res: Response) => {
   try {
     const { commentId, body } = req.body
     
     if (!commentId || !body) {
-      return res.status(400).json({ error: 'Missing required fields: commentId, body' })
+      res.status(400).json({ error: 'Missing required fields: commentId, body' })
+      return
     }
     
     const reply = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${prNumber}/comments/${commentId}/replies`, 'POST', {
       body
-    })
+    }) as ReplyResponse
     
     res.json({
       id: reply.id,
@@ -234,7 +260,7 @@ app.post('/api/reply', async (req, res) => {
     })
   } catch (error) {
     console.error('Error replying to comment:', error)
-    res.status(500).json({ error: error.message })
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
   }
 })
 
@@ -242,13 +268,11 @@ app.post('/api/reply', async (req, res) => {
 const PORT = 3001
 
 async function start() {
-  // Create Vite dev server in middleware mode
   const vite = await createViteServer({
     server: { middlewareMode: true },
     appType: 'spa'
   })
   
-  // Use Vite's connect instance as middleware
   app.use(vite.middlewares)
   
   app.listen(PORT, () => {

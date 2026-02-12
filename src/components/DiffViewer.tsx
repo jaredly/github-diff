@@ -1,18 +1,26 @@
 import { useState, useEffect } from 'react'
 import FileBlock from './FileBlock'
+import type { PRInfo, DiffFile, CommentsResponse, ViewPrefs } from '../types'
+
+interface DiffViewerProps {
+  files: DiffFile[]
+  prInfo: PRInfo
+  comments: CommentsResponse
+  onCommentCreated: () => Promise<void>
+}
 
 // Get storage key for collapse state
-function getStorageKey(prInfo) {
+function getStorageKey(prInfo: PRInfo): string {
   return `github-diff-collapse-${prInfo.owner}-${prInfo.repo}-${prInfo.number}`
 }
 
 // Get storage key for view preferences
-function getPrefsKey() {
+function getPrefsKey(): string {
   return 'github-diff-prefs'
 }
 
-export default function DiffViewer({ files, prInfo, comments, onCommentCreated }) {
-  const [collapsedFiles, setCollapsedFiles] = useState(() => {
+export default function DiffViewer({ files, prInfo, comments, onCommentCreated }: DiffViewerProps) {
+  const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>(() => {
     // Load from localStorage
     if (prInfo) {
       const saved = localStorage.getItem(getStorageKey(prInfo))
@@ -27,7 +35,7 @@ export default function DiffViewer({ files, prInfo, comments, onCommentCreated }
     return {}
   })
   
-  const [viewPrefs, setViewPrefs] = useState(() => {
+  const [viewPrefs, setViewPrefs] = useState<ViewPrefs>(() => {
     const saved = localStorage.getItem(getPrefsKey())
     if (saved) {
       try {
@@ -59,7 +67,7 @@ export default function DiffViewer({ files, prInfo, comments, onCommentCreated }
     setViewPrefs(prev => ({ ...prev, ignoreWhitespace: !prev.ignoreWhitespace }))
   }
 
-  const toggleFile = (filePath) => {
+  const toggleFile = (filePath: string) => {
     setCollapsedFiles(prev => ({
       ...prev,
       [filePath]: !prev[filePath]
@@ -67,7 +75,7 @@ export default function DiffViewer({ files, prInfo, comments, onCommentCreated }
   }
 
   const collapseAll = () => {
-    const allCollapsed = {}
+    const allCollapsed: Record<string, boolean> = {}
     files.forEach(file => {
       allCollapsed[file.to || file.from] = true
     })

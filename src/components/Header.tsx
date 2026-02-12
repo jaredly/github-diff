@@ -1,4 +1,10 @@
-export default function Header({ prInfo }) {
+import type { PRInfo } from '../types'
+
+interface HeaderProps {
+  prInfo: PRInfo | null
+}
+
+export default function Header({ prInfo }: HeaderProps) {
   if (!prInfo) return null
   
   return (

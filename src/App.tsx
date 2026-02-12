@@ -1,13 +1,14 @@
 import { useState, useEffect } from 'react'
 import DiffViewer from './components/DiffViewer'
 import Header from './components/Header'
+import type { PRInfo, DiffResponse, CommentsResponse } from './types'
 
 function App() {
-  const [prInfo, setPrInfo] = useState(null)
-  const [diff, setDiff] = useState(null)
-  const [comments, setComments] = useState({ comments: [], grouped: {} })
+  const [prInfo, setPrInfo] = useState<PRInfo | null>(null)
+  const [diff, setDiff] = useState<DiffResponse | null>(null)
+  const [comments, setComments] = useState<CommentsResponse>({ comments: [], grouped: {} })
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState(null)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     async function fetchData() {
@@ -24,7 +25,7 @@ function App() {
         setDiff(diffRes)
         setComments(commentsRes)
       } catch (err) {
-        setError(err.message)
+        setError(err instanceof Error ? err.message : 'Unknown error')
       } finally {
         setLoading(false)
       }
@@ -64,7 +65,7 @@ function App() {
     <div className="min-h-screen bg-base-100">
       <Header prInfo={prInfo} />
       <main className="container mx-auto px-4 py-6 max-w-7xl">
-        {diff && (
+        {diff && prInfo && (
           <DiffViewer 
             files={diff.parsed} 
             prInfo={prInfo}

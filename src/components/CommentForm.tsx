@@ -1,11 +1,19 @@
-import { useState } from 'react'
+import { useState, FormEvent } from 'react'
 
-export default function CommentForm({ filePath, line, side, onCancel, onSubmit }) {
+interface CommentFormProps {
+  filePath: string
+  line: number
+  side: 'LEFT' | 'RIGHT'
+  onCancel: () => void
+  onSubmit: () => Promise<void>
+}
+
+export default function CommentForm({ filePath, line, side, onCancel, onSubmit }: CommentFormProps) {
   const [body, setBody] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState(null)
+  const [error, setError] = useState<string | null>(null)
   
-  const handleSubmit = async (e) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     
     if (!body.trim()) return
@@ -31,9 +39,9 @@ export default function CommentForm({ filePath, line, side, onCancel, onSubmit }
       }
       
       setBody('')
-      if (onSubmit) onSubmit()
+      await onSubmit()
     } catch (err) {
-      setError(err.message)
+      setError(err instanceof Error ? err.message : 'Unknown error')
     } finally {
       setSubmitting(false)
     }

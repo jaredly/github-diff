@@ -2,8 +2,16 @@ import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import CommentThread from './CommentThread'
 import CommentForm from './CommentForm'
+import type { DiffChange, Comment } from '../types'
 
-function CodeCell({ change, language, isLeft, onAddComment }) {
+interface CodeCellProps {
+  change: DiffChange | null
+  language: string
+  isLeft: boolean
+  onAddComment: () => void
+}
+
+function CodeCell({ change, language, isLeft, onAddComment }: CodeCellProps) {
   if (!change) {
     return (
       <>
@@ -17,8 +25,7 @@ function CodeCell({ change, language, isLeft, onAddComment }) {
   const lineNumber = isLeft ? (ln || ln1) : (ln || ln2)
   const codeContent = content?.slice(1) || ''
   
-  // Determine background color
-  const getBgClass = () => {
+  const getBgClass = (): string => {
     if (type === 'add') return 'diff-addition'
     if (type === 'del') return 'diff-deletion'
     return ''
@@ -69,6 +76,22 @@ function CodeCell({ change, language, isLeft, onAddComment }) {
   )
 }
 
+interface DiffLineSideBySideProps {
+  left: DiffChange | null
+  right: DiffChange | null
+  language: string
+  leftComments: Comment[]
+  rightComments: Comment[]
+  filePath: string
+  showLeftCommentForm: boolean
+  showRightCommentForm: boolean
+  onAddLeftComment: () => void
+  onAddRightComment: () => void
+  onCancelComment: () => void
+  onCommentSubmit: () => Promise<void>
+  onCommentCreated: () => Promise<void>
+}
+
 export default function DiffLineSideBySide({ 
   left,
   right,
@@ -83,14 +106,13 @@ export default function DiffLineSideBySide({
   onCancelComment,
   onCommentSubmit,
   onCommentCreated
-}) {
+}: DiffLineSideBySideProps) {
   const leftLine = left?.ln || left?.ln1
   const rightLine = right?.ln || right?.ln2
   
   return (
     <>
       <tr className="diff-line hover:brightness-95">
-        {/* Left side */}
         <CodeCell 
           change={left} 
           language={language} 
@@ -98,10 +120,8 @@ export default function DiffLineSideBySide({
           onAddComment={onAddLeftComment}
         />
         
-        {/* Separator */}
         <td className="w-1 bg-base-300"></td>
         
-        {/* Right side */}
         <CodeCell 
           change={right} 
           language={language} 
@@ -110,26 +130,24 @@ export default function DiffLineSideBySide({
         />
       </tr>
       
-      {/* Left comments */}
       {leftComments.length > 0 && (
         <tr>
-          <td colSpan="2" className="p-0">
+          <td colSpan={2} className="p-0">
             <CommentThread 
               comments={leftComments} 
               onCommentCreated={onCommentCreated}
             />
           </td>
           <td></td>
-          <td colSpan="2"></td>
+          <td colSpan={2}></td>
         </tr>
       )}
       
-      {/* Right comments */}
       {rightComments.length > 0 && (
         <tr>
-          <td colSpan="2"></td>
+          <td colSpan={2}></td>
           <td></td>
-          <td colSpan="2" className="p-0">
+          <td colSpan={2} className="p-0">
             <CommentThread 
               comments={rightComments} 
               onCommentCreated={onCommentCreated}
@@ -138,10 +156,9 @@ export default function DiffLineSideBySide({
         </tr>
       )}
       
-      {/* Left comment form */}
-      {showLeftCommentForm && (
+      {showLeftCommentForm && leftLine && (
         <tr>
-          <td colSpan="2" className="p-0">
+          <td colSpan={2} className="p-0">
             <CommentForm
               filePath={filePath}
               line={leftLine}
@@ -151,16 +168,15 @@ export default function DiffLineSideBySide({
             />
           </td>
           <td></td>
-          <td colSpan="2"></td>
+          <td colSpan={2}></td>
         </tr>
       )}
       
-      {/* Right comment form */}
-      {showRightCommentForm && (
+      {showRightCommentForm && rightLine && (
         <tr>
-          <td colSpan="2"></td>
+          <td colSpan={2}></td>
           <td></td>
-          <td colSpan="2" className="p-0">
+          <td colSpan={2} className="p-0">
             <CommentForm
               filePath={filePath}
               line={rightLine}

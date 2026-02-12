@@ -1,26 +1,26 @@
 import { useState } from 'react'
 import ReplyForm from './ReplyForm'
+import type { Comment } from '../types'
 
-export default function CommentThread({ comments, onCommentCreated }) {
+interface CommentThreadProps {
+  comments: Comment[]
+  onCommentCreated: () => Promise<void>
+}
+
+export default function CommentThread({ comments, onCommentCreated }: CommentThreadProps) {
   const [showReplyForm, setShowReplyForm] = useState(false)
   
-  // Sort comments: original first, then replies
   const sortedComments = [...comments].sort((a, b) => {
-    // Root comments first
     if (!a.inReplyToId && b.inReplyToId) return -1
     if (a.inReplyToId && !b.inReplyToId) return 1
-    // Then by date
-    return new Date(a.createdAt) - new Date(b.createdAt)
+    return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
   })
   
-  // Get the root comment (first non-reply)
   const rootComment = sortedComments.find(c => !c.inReplyToId) || sortedComments[0]
   
   const handleReplySubmit = async () => {
     setShowReplyForm(false)
-    if (onCommentCreated) {
-      await onCommentCreated()
-    }
+    await onCommentCreated()
   }
   
   return (
@@ -43,7 +43,6 @@ export default function CommentThread({ comments, onCommentCreated }) {
         </div>
       ))}
       
-      {/* Reply button */}
       {!showReplyForm && (
         <button
           className="btn btn-xs btn-ghost mt-2"
@@ -53,7 +52,6 @@ export default function CommentThread({ comments, onCommentCreated }) {
         </button>
       )}
       
-      {/* Reply form */}
       {showReplyForm && rootComment && (
         <ReplyForm
           commentId={rootComment.id}

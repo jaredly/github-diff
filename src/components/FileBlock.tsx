@@ -1,13 +1,12 @@
 import { useState } from 'react'
 import DiffLine from './DiffLine'
 import DiffLineSideBySide from './DiffLineSideBySide'
-import CommentThread from './CommentThread'
-import CommentForm from './CommentForm'
+import type { DiffFile, DiffChunk, DiffChange, CommentsResponse, Comment, SideBySidePair } from '../types'
 
 // Detect language from file extension
-function getLanguage(filePath) {
+function getLanguage(filePath: string | undefined): string {
   const ext = filePath?.split('.').pop()?.toLowerCase()
-  const langMap = {
+  const langMap: Record<string, string> = {
     js: 'javascript',
     jsx: 'jsx',
     ts: 'typescript',
@@ -42,21 +41,19 @@ function getLanguage(filePath) {
     vue: 'vue',
     svelte: 'svelte'
   }
-  return langMap[ext] || 'text'
+  return ext ? (langMap[ext] || 'text') : 'text'
 }
 
 // Check if a change is whitespace-only
-function isWhitespaceOnly(change) {
+function isWhitespaceOnly(change: DiffChange): boolean {
   if (change.type === 'normal') return false
   const content = change.content?.slice(1) || ''
   return content.trim() === ''
 }
 
 // Filter whitespace-only changes from a chunk
-function filterWhitespace(changes) {
-  // We need to be careful - if a deletion and addition are paired and 
-  // differ only in whitespace, we should remove both
-  const result = []
+function filterWhitespace(changes: DiffChange[]): DiffChange[] {
+  const result: DiffChange[] = []
   let i = 0
   
   while (i < changes.length) {
@@ -75,14 +72,12 @@ function filterWhitespace(changes) {
       const delContent = (del.content?.slice(1) || '').trim()
       const addContent = (add.content?.slice(1) || '').trim()
       
-      // If trimmed content is the same, skip both (whitespace-only change)
       if (delContent === addContent) {
         i += 2
         continue
       }
     }
     
-    // Skip individual whitespace-only changes
     if (isWhitespaceOnly(change)) {
       i++
       continue
@@ -95,6 +90,21 @@ function filterWhitespace(changes) {
   return result
 }
 
+interface FileBlockProps {
+  file: DiffFile
+  isCollapsed: boolean
+  onToggle: () => void
+  comments: CommentsResponse
+  onCommentCreated: () => Promise<void>
+  sideBySide: boolean
+  ignoreWhitespace: boolean
+}
+
+interface ActiveCommentLine {
+  line: number
+  side: 'LEFT' | 'RIGHT'
+}
+
 export default function FileBlock({ 
   file, 
   isCollapsed, 
@@ -103,16 +113,14 @@ export default function FileBlock({
   onCommentCreated,
   sideBySide,
   ignoreWhitespace 
-}) {
-  const [activeCommentLine, setActiveCommentLine] = useState(null)
+}: FileBlockProps) {
+  const [activeCommentLine, setActiveCommentLine] = useState<ActiveCommentLine | null>(null)
   const filePath = file.to || file.from
   const language = getLanguage(filePath)
   
-  // Calculate stats
   const additions = file.additions || 0
   const deletions = file.deletions || 0
   
-  // Get file status icon
   const getStatusBadge = () => {
     if (file.new) return <span className="badge badge-success badge-xs">new</span>
     if (file.deleted) return <span className="badge badge-error badge-xs">deleted</span>
@@ -120,13 +128,12 @@ export default function FileBlock({
     return null
   }
 
-  // Get comments for a specific line
-  const getCommentsForLine = (line, side) => {
+  const getCommentsForLine = (line: number): Comment[] => {
     const key = `${filePath}:${line}`
     return comments.grouped?.[key] || []
   }
 
-  const handleAddComment = (lineNumber, side) => {
+  const handleAddComment = (lineNumber: number, side: 'LEFT' | 'RIGHT') => {
     setActiveCommentLine({ line: lineNumber, side })
   }
 
@@ -136,14 +143,11 @@ export default function FileBlock({
 
   const handleCommentSubmit = async () => {
     setActiveCommentLine(null)
-    if (onCommentCreated) {
-      await onCommentCreated()
-    }
+    await onCommentCreated()
   }
 
   return (
     <div className="card bg-base-200 shadow-lg overflow-hidden">
-      {/* File header */}
       <div 
         className="flex items-center gap-2 p-3 bg-base-300 cursor-pointer hover:bg-base-300/80 transition-colors"
         onClick={onToggle}
@@ -157,7 +161,6 @@ export default function FileBlock({
         <span className="text-red-500 text-sm">-{deletions}</span>
       </div>
       
-      {/* File content */}
       {!isCollapsed && (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse">
@@ -186,6 +189,20 @@ export default function FileBlock({
   )
 }
 
+interface ChunkBlockProps {
+  chunk: DiffChunk
+  filePath: string
+  language: string
+  getCommentsForLine: (line: number) => Comment[]
+  activeCommentLine: ActiveCommentLine | null
+  onAddComment: (lineNumber: number, side: 'LEFT' | 'RIGHT') => void
+  onCancelComment: () => void
+  onCommentSubmit: () => Promise<void>
+  onCommentCreated: () => Promise<void>
+  sideBySide: boolean
+  ignoreWhitespace: boolean
+}
+
 function ChunkBlock({ 
   chunk, 
   filePath, 
@@ -198,13 +215,11 @@ function ChunkBlock({
   onCommentCreated,
   sideBySide,
   ignoreWhitespace
-}) {
-  // Apply whitespace filter if needed
+}: ChunkBlockProps) {
   const changes = ignoreWhitespace ? filterWhitespace(chunk.changes || []) : (chunk.changes || [])
   
-  // For side-by-side view, pair up deletions and additions
-  const getSideBySidePairs = () => {
-    const pairs = []
+  const getSideBySidePairs = (): SideBySidePair[] => {
+    const pairs: SideBySidePair[] = []
     let i = 0
     
     while (i < changes.length) {
@@ -214,19 +229,17 @@ function ChunkBlock({
         pairs.push({ left: change, right: change, type: 'normal' })
         i++
       } else if (change.type === 'del') {
-        // Look ahead for matching add
-        const dels = []
+        const dels: DiffChange[] = []
         while (i < changes.length && changes[i].type === 'del') {
           dels.push(changes[i])
           i++
         }
-        const adds = []
+        const adds: DiffChange[] = []
         while (i < changes.length && changes[i].type === 'add') {
           adds.push(changes[i])
           i++
         }
         
-        // Pair them up
         const maxLen = Math.max(dels.length, adds.length)
         for (let j = 0; j < maxLen; j++) {
           pairs.push({
@@ -251,19 +264,17 @@ function ChunkBlock({
     
     return (
       <>
-        {/* Chunk header */}
         <tr className="bg-base-300/50">
-          <td colSpan="6" className="px-4 py-1 text-xs text-base-content/60 font-mono">
+          <td colSpan={6} className="px-4 py-1 text-xs text-base-content/60 font-mono">
             {chunk.content}
           </td>
         </tr>
         
-        {/* Chunk lines - side by side */}
         {pairs.map((pair, pairIndex) => {
           const leftLine = pair.left?.ln || pair.left?.ln1
           const rightLine = pair.right?.ln || pair.right?.ln2
-          const leftComments = leftLine ? getCommentsForLine(leftLine, 'LEFT') : []
-          const rightComments = rightLine ? getCommentsForLine(rightLine, 'RIGHT') : []
+          const leftComments = leftLine ? getCommentsForLine(leftLine) : []
+          const rightComments = rightLine ? getCommentsForLine(rightLine) : []
           const isActiveLeft = activeCommentLine?.line === leftLine && activeCommentLine?.side === 'LEFT'
           const isActiveRight = activeCommentLine?.line === rightLine && activeCommentLine?.side === 'RIGHT'
           
@@ -292,18 +303,16 @@ function ChunkBlock({
   
   return (
     <>
-      {/* Chunk header */}
       <tr className="bg-base-300/50">
-        <td colSpan="4" className="px-4 py-1 text-xs text-base-content/60 font-mono">
+        <td colSpan={4} className="px-4 py-1 text-xs text-base-content/60 font-mono">
           {chunk.content}
         </td>
       </tr>
       
-      {/* Chunk lines - unified view */}
       {changes.map((change, changeIndex) => {
         const lineNumber = change.type === 'del' ? change.ln : change.ln || change.ln2
-        const side = change.type === 'del' ? 'LEFT' : 'RIGHT'
-        const lineComments = getCommentsForLine(lineNumber, side)
+        const side: 'LEFT' | 'RIGHT' = change.type === 'del' ? 'LEFT' : 'RIGHT'
+        const lineComments = lineNumber ? getCommentsForLine(lineNumber) : []
         const isActiveComment = activeCommentLine?.line === lineNumber && activeCommentLine?.side === side
         
         return (
@@ -314,7 +323,7 @@ function ChunkBlock({
             comments={lineComments}
             filePath={filePath}
             showCommentForm={isActiveComment}
-            onAddComment={() => onAddComment(lineNumber, side)}
+            onAddComment={() => lineNumber && onAddComment(lineNumber, side)}
             onCancelComment={onCancelComment}
             onCommentSubmit={onCommentSubmit}
             onCommentCreated={onCommentCreated}
