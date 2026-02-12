@@ -1,8 +1,39 @@
+import { memo, useMemo } from 'react'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import CommentThread from './CommentThread'
 import CommentForm from './CommentForm'
 import type { DiffChange, Comment } from '../types'
+
+// Memoized syntax highlighter
+const HighlightedCode = memo(function HighlightedCode({ 
+  code, 
+  language 
+}: { 
+  code: string
+  language: string 
+}) {
+  return (
+    <SyntaxHighlighter
+      language={language}
+      style={oneDark}
+      customStyle={{
+        background: 'transparent',
+        padding: 0,
+        margin: 0,
+        fontSize: '12px',
+        lineHeight: '20px'
+      }}
+      codeTagProps={{
+        style: {
+          background: 'transparent'
+        }
+      }}
+    >
+      {code}
+    </SyntaxHighlighter>
+  )
+})
 
 interface CodeCellProps {
   change: DiffChange | null
@@ -11,7 +42,7 @@ interface CodeCellProps {
   onAddComment: () => void
 }
 
-function CodeCell({ change, language, isLeft, onAddComment }: CodeCellProps) {
+const CodeCell = memo(function CodeCell({ change, language, isLeft, onAddComment }: CodeCellProps) {
   if (!change) {
     return (
       <>
@@ -25,41 +56,24 @@ function CodeCell({ change, language, isLeft, onAddComment }: CodeCellProps) {
   const lineNumber = isLeft ? (ln || ln1) : (ln || ln2)
   const codeContent = content?.slice(1) || ''
   
-  const getBgClass = (): string => {
+  const bgClass = useMemo(() => {
     if (type === 'add') return 'diff-addition'
     if (type === 'del') return 'diff-deletion'
     return ''
-  }
+  }, [type])
   
   return (
     <>
-      <td className={`line-number border-r border-base-300 select-none text-right px-2 w-10 align-top ${getBgClass()}`}>
+      <td className={`line-number border-r border-base-300 select-none text-right px-2 w-10 align-top ${bgClass}`}>
         {lineNumber}
       </td>
-      <td className={`diff-content pr-2 w-1/2 ${getBgClass()} group/cell`}>
+      <td className={`diff-content pr-2 w-1/2 ${bgClass} group/cell`}>
         <div className="flex items-start">
           <span className={`w-4 text-center select-none flex-shrink-0 ${type === 'add' ? 'text-green-500' : type === 'del' ? 'text-red-500' : ''}`}>
             {type === 'add' ? '+' : type === 'del' ? '-' : ' '}
           </span>
           <div className="flex-1 overflow-x-auto">
-            <SyntaxHighlighter
-              language={language}
-              style={oneDark}
-              customStyle={{
-                background: 'transparent',
-                padding: 0,
-                margin: 0,
-                fontSize: '12px',
-                lineHeight: '20px'
-              }}
-              codeTagProps={{
-                style: {
-                  background: 'transparent'
-                }
-              }}
-            >
-              {codeContent}
-            </SyntaxHighlighter>
+            <HighlightedCode code={codeContent} language={language} />
           </div>
           {type !== 'normal' && lineNumber && (
             <button
@@ -74,7 +88,7 @@ function CodeCell({ change, language, isLeft, onAddComment }: CodeCellProps) {
       </td>
     </>
   )
-}
+})
 
 interface DiffLineSideBySideProps {
   left: DiffChange | null
@@ -92,7 +106,7 @@ interface DiffLineSideBySideProps {
   onCommentCreated: () => Promise<void>
 }
 
-export default function DiffLineSideBySide({ 
+const DiffLineSideBySide = memo(function DiffLineSideBySide({ 
   left,
   right,
   language, 
@@ -189,4 +203,6 @@ export default function DiffLineSideBySide({
       )}
     </>
   )
-}
+})
+
+export default DiffLineSideBySide

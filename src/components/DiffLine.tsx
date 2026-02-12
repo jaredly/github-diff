@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react'
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism'
 import CommentThread from './CommentThread'
@@ -16,7 +17,37 @@ interface DiffLineProps {
   onCommentCreated: () => Promise<void>
 }
 
-export default function DiffLine({ 
+// Memoized syntax highlighter to avoid re-parsing on every render
+const HighlightedCode = memo(function HighlightedCode({ 
+  code, 
+  language 
+}: { 
+  code: string
+  language: string 
+}) {
+  return (
+    <SyntaxHighlighter
+      language={language}
+      style={oneDark}
+      customStyle={{
+        background: 'transparent',
+        padding: 0,
+        margin: 0,
+        fontSize: '12px',
+        lineHeight: '20px'
+      }}
+      codeTagProps={{
+        style: {
+          background: 'transparent'
+        }
+      }}
+    >
+      {code}
+    </SyntaxHighlighter>
+  )
+})
+
+const DiffLine = memo(function DiffLine({ 
   change, 
   language, 
   comments, 
@@ -32,17 +63,17 @@ export default function DiffLine({
   const oldLine = type === 'add' ? '' : (ln || ln1 || '')
   const newLine = type === 'del' ? '' : (ln || ln2 || '')
   
-  const getBgClass = (): string => {
+  const bgClass = useMemo(() => {
     if (type === 'add') return 'diff-addition'
     if (type === 'del') return 'diff-deletion'
     return ''
-  }
+  }, [type])
   
-  const getPrefix = (): string => {
+  const prefix = useMemo(() => {
     if (type === 'add') return '+'
     if (type === 'del') return '-'
     return ' '
-  }
+  }, [type])
   
   const codeContent = content?.slice(1) || ''
   
@@ -51,7 +82,7 @@ export default function DiffLine({
   
   return (
     <>
-      <tr className={`diff-line ${getBgClass()} group hover:brightness-95`}>
+      <tr className={`diff-line ${bgClass} group hover:brightness-95`}>
         <td className="line-number border-r border-base-300 select-none text-right px-2 w-12 align-top">
           {oldLine}
         </td>
@@ -61,30 +92,13 @@ export default function DiffLine({
         </td>
         
         <td className={`w-4 text-center select-none align-top ${type === 'add' ? 'text-green-500' : type === 'del' ? 'text-red-500' : ''}`}>
-          {getPrefix()}
+          {prefix}
         </td>
         
         <td className="diff-content pr-4 relative">
           <div className="flex items-start">
             <div className="flex-1 overflow-x-auto">
-              <SyntaxHighlighter
-                language={language}
-                style={oneDark}
-                customStyle={{
-                  background: 'transparent',
-                  padding: 0,
-                  margin: 0,
-                  fontSize: '12px',
-                  lineHeight: '20px'
-                }}
-                codeTagProps={{
-                  style: {
-                    background: 'transparent'
-                  }
-                }}
-              >
-                {codeContent}
-              </SyntaxHighlighter>
+              <HighlightedCode code={codeContent} language={language} />
             </div>
             
             {type !== 'normal' && lineNumber && (
@@ -126,4 +140,6 @@ export default function DiffLine({
       )}
     </>
   )
-}
+})
+
+export default DiffLine

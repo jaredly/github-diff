@@ -1,7 +1,57 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react'
 import FileBlock from './FileBlock'
 import ScrollMarker from './ScrollMarker'
-import type { PRInfo, DiffFile, CommentsResponse, ViewPrefs } from '../types'
+import type { PRInfo, DiffFile, CommentsResponse, ViewPrefs, GroupedComments } from '../types'
+
+// Memoized wrapper to prevent re-renders when other files change
+interface FileWrapperProps {
+  file: DiffFile
+  filePath: string
+  index: number
+  isCollapsed: boolean
+  onToggle: (filePath: string) => void
+  groupedComments: GroupedComments
+  onCommentCreated: () => Promise<void>
+  sideBySide: boolean
+  ignoreWhitespace: boolean
+  setFileRef: (index: number, el: HTMLDivElement | null) => void
+}
+
+const MemoizedFileWrapper = memo(function FileWrapper({
+  file,
+  filePath,
+  index,
+  isCollapsed,
+  onToggle,
+  groupedComments,
+  onCommentCreated,
+  sideBySide,
+  ignoreWhitespace,
+  setFileRef
+}: FileWrapperProps) {
+  const handleToggle = useCallback(() => {
+    onToggle(filePath)
+  }, [onToggle, filePath])
+  
+  const refCallback = useCallback((el: HTMLDivElement | null) => {
+    setFileRef(index, el)
+  }, [setFileRef, index])
+  
+  return (
+    <div ref={refCallback}>
+      <FileBlock
+        file={file}
+        filePath={filePath}
+        isCollapsed={isCollapsed}
+        onToggle={handleToggle}
+        groupedComments={groupedComments}
+        onCommentCreated={onCommentCreated}
+        sideBySide={sideBySide}
+        ignoreWhitespace={ignoreWhitespace}
+      />
+    </div>
+  )
+})
 
 interface DiffViewerProps {
   files: DiffFile[]
@@ -162,24 +212,48 @@ export default function DiffViewer({ files, prInfo, comments, onCommentCreated }
     setViewPrefs(prev => ({ ...prev, ignoreWhitespace: !prev.ignoreWhitespace }))
   }
 
-  const toggleFile = (filePath: string) => {
+  const toggleFile = useCallback((filePath: string) => {
     setCollapsedFiles(prev => ({
       ...prev,
       [filePath]: !prev[filePath]
     }))
-  }
+  }, [])
 
-  const collapseAll = () => {
+  const collapseAll = useCallback(() => {
     const allCollapsed: Record<string, boolean> = {}
     files.forEach(file => {
       allCollapsed[getDisplayPath(file)] = true
     })
     setCollapsedFiles(allCollapsed)
-  }
+  }, [files])
 
-  const expandAll = () => {
+  const expandAll = useCallback(() => {
     setCollapsedFiles({})
-  }
+  }, [])
+  
+  // Memoize file paths to avoid recalculating on every render
+  const filePaths = useMemo(() => 
+    files.map(file => getDisplayPath(file)),
+    [files]
+  )
+  
+  // Pre-compute comments for each file to ensure stable references
+  const commentsByFile = useMemo(() => {
+    const result: Record<string, GroupedComments> = {}
+    for (const filePath of filePaths) {
+      result[filePath] = {}
+    }
+    for (const key in comments.grouped) {
+      const colonIndex = key.lastIndexOf(':')
+      if (colonIndex > 0) {
+        const filePath = key.substring(0, colonIndex)
+        if (result[filePath]) {
+          result[filePath][key] = comments.grouped[key]
+        }
+      }
+    }
+    return result
+  }, [filePaths, comments.grouped])
 
   return (
     <div className="space-y-4">
@@ -219,24 +293,21 @@ export default function DiffViewer({ files, prInfo, comments, onCommentCreated }
       </div>
 
       {/* File list */}
-      {files.map((file, index) => {
-        const filePath = getDisplayPath(file)
-        const isCollapsed = collapsedFiles[filePath] || false
-        
-        return (
-          <div key={index} ref={(el) => setFileRef(index, el)}>
-            <FileBlock
-              file={file}
-              isCollapsed={isCollapsed}
-              onToggle={() => toggleFile(filePath)}
-              comments={comments}
-              onCommentCreated={onCommentCreated}
-              sideBySide={viewPrefs.sideBySide}
-              ignoreWhitespace={viewPrefs.ignoreWhitespace}
-            />
-          </div>
-        )
-      })}
+      {files.map((file, index) => (
+        <MemoizedFileWrapper
+          key={filePaths[index]}
+          file={file}
+          filePath={filePaths[index]}
+          index={index}
+          isCollapsed={collapsedFiles[filePaths[index]] || false}
+          onToggle={toggleFile}
+          groupedComments={commentsByFile[filePaths[index]] || {}}
+          onCommentCreated={onCommentCreated}
+          sideBySide={viewPrefs.sideBySide}
+          ignoreWhitespace={viewPrefs.ignoreWhitespace}
+          setFileRef={setFileRef}
+        />
+      ))}
       
       {/* Scroll progress marker */}
       <ScrollMarker
