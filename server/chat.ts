@@ -1,26 +1,36 @@
-import { ChildProcess, spawn } from 'child_process'
+import { ChildProcess, spawn, spawnSync } from 'child_process'
 import type { WebSocket } from 'ws'
 
 interface AgentConfig {
   name: string
   command: string
   args: string[]
-  // Whether to pass context via stdin or as an argument
-  contextVia: 'stdin' | 'arg'
+  // How to pass the prompt: 'stdin' pipes to stdin, 'arg' appends as final argument
+  promptMode: 'stdin' | 'arg'
 }
 
 const AGENTS: Record<string, AgentConfig> = {
   'claude': {
-    name: 'Claude CLI',
+    name: 'Claude Code',
     command: 'claude',
-    args: ['-p'], // -p for print mode (no interactive)
-    contextVia: 'stdin'
+    args: ['-p'], // -p for print mode (non-interactive)
+    promptMode: 'stdin'
   },
   'codex': {
     name: 'Codex CLI',
     command: 'codex',
-    args: [],
-    contextVia: 'stdin'
+    args: ['exec', '--full-auto'], // exec subcommand for non-interactive use
+    promptMode: 'arg' // prompt goes as final positional argument
+  }
+}
+
+// Check if a command exists
+function commandExists(cmd: string): boolean {
+  try {
+    const result = spawnSync('which', [cmd], { encoding: 'utf-8' })
+    return result.status === 0
+  } catch {
+    return false
   }
 }
 
@@ -34,10 +44,13 @@ interface ChatSession {
 const sessions = new Map<WebSocket, ChatSession>()
 
 export function getAvailableAgents() {
-  return Object.entries(AGENTS).map(([id, config]) => ({
-    id,
-    name: config.name
-  }))
+  return Object.entries(AGENTS)
+    .filter(([, config]) => commandExists(config.command))
+    .map(([id, config]) => ({
+      id,
+      name: config.name,
+      available: true
+    }))
 }
 
 export function createChatSession(
@@ -103,10 +116,16 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
   const fullPrompt = `${session.context}\n\nUser question: ${message}`
 
   try {
-    // Spawn the CLI process
+    // Spawn the CLI process - handle different prompt modes
     const args = [...agentConfig.args]
+    
+    // For 'arg' mode, append the prompt as the final argument
+    if (agentConfig.promptMode === 'arg') {
+      args.push(fullPrompt)
+    }
+    
     const proc = spawn(agentConfig.command, args, {
-      stdio: ['pipe', 'pipe', 'pipe']
+      stdio: agentConfig.promptMode === 'stdin' ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe']
     })
 
     session.process = proc
@@ -115,13 +134,15 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
     let errorBuffer = ''
     let hasError = false
 
-    // Handle stdin errors (e.g., EPIPE if process exits early)
-    proc.stdin?.on('error', (err) => {
-      // Ignore EPIPE - process may have exited, we'll handle it in 'close'
-      if ((err as NodeJS.ErrnoException).code !== 'EPIPE') {
-        console.error('stdin error:', err)
-      }
-    })
+    // Handle stdin errors (e.g., EPIPE if process exits early) - only for stdin mode
+    if (agentConfig.promptMode === 'stdin') {
+      proc.stdin?.on('error', (err) => {
+        // Ignore EPIPE - process may have exited, we'll handle it in 'close'
+        if ((err as NodeJS.ErrnoException).code !== 'EPIPE') {
+          console.error('stdin error:', err)
+        }
+      })
+    }
 
     // Handle stdout - stream chunks to the client
     proc.stdout?.on('data', (data: Buffer) => {
@@ -172,13 +193,15 @@ export async function sendPrompt(ws: WebSocket, message: string): Promise<void> 
       }
     })
 
-    // Send the prompt to stdin and close it
-    proc.stdin?.write(fullPrompt, (err) => {
-      if (err && (err as NodeJS.ErrnoException).code !== 'EPIPE') {
-        console.error('Error writing to stdin:', err)
-      }
-      proc.stdin?.end()
-    })
+    // Send the prompt to stdin and close it - only for stdin mode
+    if (agentConfig.promptMode === 'stdin') {
+      proc.stdin?.write(fullPrompt, (err) => {
+        if (err && (err as NodeJS.ErrnoException).code !== 'EPIPE') {
+          console.error('Error writing to stdin:', err)
+        }
+        proc.stdin?.end()
+      })
+    }
 
   } catch (error) {
     try {

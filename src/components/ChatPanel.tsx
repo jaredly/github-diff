@@ -273,16 +273,22 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
               <label className="label">
                 <span className="label-text">Select AI Agent</span>
               </label>
-              <select
-                className="select select-bordered w-full"
-                value={selectedAgent}
-                onChange={(e) => setSelectedAgent(e.target.value)}
-                disabled={connecting}
-              >
-                {agents.map(agent => (
-                  <option key={agent.id} value={agent.id}>{agent.name}</option>
-                ))}
-              </select>
+              {agents.length === 0 ? (
+                <div className="alert alert-warning text-sm">
+                  <span>No AI agents found. Install <code>claude</code> or <code>codex</code> CLI and restart the server.</span>
+                </div>
+              ) : (
+                <select
+                  className="select select-bordered w-full"
+                  value={selectedAgent}
+                  onChange={(e) => setSelectedAgent(e.target.value)}
+                  disabled={connecting}
+                >
+                  {agents.map(agent => (
+                    <option key={agent.id} value={agent.id}>{agent.name}</option>
+                  ))}
+                </select>
+              )}
             </div>
             
             <div className="form-control">
