@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, memo } from 'react'
+import { useState, useEffect, useRef, useCallback, memo, useMemo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { PRInfo } from '../types'
 
@@ -11,7 +11,15 @@ interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
-  timestamp: string // Use string for JSON serialization
+  timestamp: string
+}
+
+interface Conversation {
+  id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+  messages: Message[]
 }
 
 interface ChatPanelProps {
@@ -21,15 +29,15 @@ interface ChatPanelProps {
   onToggle: () => void
 }
 
-// Storage key for chat history
-function getChatStorageKey(prInfo: PRInfo | null): string | null {
+// Storage key for conversations
+function getConversationsStorageKey(prInfo: PRInfo | null): string | null {
   if (!prInfo) return null
-  return `chat-history-${prInfo.owner}-${prInfo.repo}-${prInfo.number}`
+  return `chat-conversations-${prInfo.owner}-${prInfo.repo}-${prInfo.number}`
 }
 
-// Load messages from localStorage
-function loadMessages(prInfo: PRInfo | null): Message[] {
-  const key = getChatStorageKey(prInfo)
+// Load all conversations from localStorage
+function loadConversations(prInfo: PRInfo | null): Conversation[] {
+  const key = getConversationsStorageKey(prInfo)
   if (!key) return []
   try {
     const stored = localStorage.getItem(key)
@@ -42,18 +50,40 @@ function loadMessages(prInfo: PRInfo | null): Message[] {
   return []
 }
 
-// Save messages to localStorage
-function saveMessages(prInfo: PRInfo | null, messages: Message[]): void {
-  const key = getChatStorageKey(prInfo)
+// Save conversations to localStorage
+function saveConversations(prInfo: PRInfo | null, conversations: Conversation[]): void {
+  const key = getConversationsStorageKey(prInfo)
   if (!key) return
   try {
-    // Filter out streaming messages and limit history
-    const toSave = messages
-      .filter(m => !m.id.startsWith('streaming-'))
-      .slice(-100) // Keep last 100 messages
+    // Filter out streaming messages from each conversation
+    const toSave = conversations.map(conv => ({
+      ...conv,
+      messages: conv.messages.filter(m => !m.id.startsWith('streaming-'))
+    }))
     localStorage.setItem(key, JSON.stringify(toSave))
   } catch {
     // Ignore storage errors
+  }
+}
+
+// Generate a title from the first user message
+function generateTitle(messages: Message[]): string {
+  const firstUserMsg = messages.find(m => m.role === 'user')
+  if (firstUserMsg) {
+    const content = firstUserMsg.content.trim()
+    return content.length > 50 ? content.slice(0, 47) + '...' : content
+  }
+  return 'New conversation'
+}
+
+// Create a new conversation
+function createNewConversation(): Conversation {
+  return {
+    id: crypto.randomUUID(),
+    title: 'New conversation',
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    messages: []
   }
 }
 
@@ -68,7 +98,11 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
   const [useAllFiles, setUseAllFiles] = useState(true)
   const [connected, setConnected] = useState(false)
   const [connecting, setConnecting] = useState(false)
-  const [messages, setMessages] = useState<Message[]>(() => loadMessages(prInfo))
+  const [conversations, setConversations] = useState<Conversation[]>(() => loadConversations(prInfo))
+  const [currentConversationId, setCurrentConversationId] = useState<string | null>(() => {
+    const convs = loadConversations(prInfo)
+    return convs.length > 0 ? convs[0].id : null
+  })
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [panelHeight, setPanelHeight] = useState(DEFAULT_HEIGHT)
@@ -77,6 +111,36 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+
+  // Get current conversation and messages
+  const currentConversation = useMemo(() => 
+    conversations.find(c => c.id === currentConversationId) || null,
+    [conversations, currentConversationId]
+  )
+  
+  const messages = currentConversation?.messages || []
+
+  // Update messages for current conversation
+  const setMessages = useCallback((updater: Message[] | ((prev: Message[]) => Message[])) => {
+    setConversations(prevConvs => {
+      return prevConvs.map(conv => {
+        if (conv.id !== currentConversationId) return conv
+        const newMessages = typeof updater === 'function' 
+          ? updater(conv.messages)
+          : updater
+        // Update title from first user message if it's still default
+        const newTitle = conv.title === 'New conversation' 
+          ? generateTitle(newMessages)
+          : conv.title
+        return {
+          ...conv,
+          messages: newMessages,
+          title: newTitle,
+          updatedAt: new Date().toISOString()
+        }
+      })
+    })
+  }, [currentConversationId])
 
   // Handle drag resize
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
@@ -110,23 +174,22 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
     }
   }, [isDragging])
 
-  // Load messages when prInfo changes
+  // Load conversations when prInfo changes
   useEffect(() => {
-    if (prInfo && !connected) {
-      const loaded = loadMessages(prInfo)
-      if (loaded.length > 0) {
-        setMessages(loaded)
-      }
+    if (prInfo) {
+      const loaded = loadConversations(prInfo)
+      setConversations(loaded)
+      setCurrentConversationId(loaded.length > 0 ? loaded[0].id : null)
     }
-  }, [prInfo, connected])
+  }, [prInfo])
 
-  // Save messages when they change (debounced)
+  // Save conversations when they change (debounced)
   useEffect(() => {
     const timer = setTimeout(() => {
-      saveMessages(prInfo, messages)
+      saveConversations(prInfo, conversations)
     }, 500)
     return () => clearTimeout(timer)
-  }, [messages, prInfo])
+  }, [conversations, prInfo])
 
   // Fetch available agents
   useEffect(() => {
@@ -161,11 +224,13 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
     wsRef.current = ws
 
     ws.onopen = () => {
-      // Send connect message with agent and file selection
+      // Send connect message with agent, file selection, and conversation history
       ws.send(JSON.stringify({
         type: 'connect',
         agentId: selectedAgent,
-        selectedFiles: useAllFiles ? [] : selectedFiles
+        selectedFiles: useAllFiles ? [] : selectedFiles,
+        // Send existing messages for context continuity when resuming
+        conversationHistory: messages.map(m => ({ role: m.role, content: m.content }))
       }))
     }
 
@@ -270,7 +335,7 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
       setConnected(false)
       setConnecting(false)
     }
-  }, [selectedAgent, selectedFiles, useAllFiles])
+  }, [selectedAgent, selectedFiles, useAllFiles, messages])
 
   const disconnect = useCallback(() => {
     if (wsRef.current) {
@@ -281,9 +346,46 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
     setConnected(false)
   }, [])
 
-  const clearHistory = useCallback(() => {
-    setMessages([])
-    const key = getChatStorageKey(prInfo)
+  // Create a new conversation
+  const newConversation = useCallback(() => {
+    const conv = createNewConversation()
+    setConversations(prev => [conv, ...prev])
+    setCurrentConversationId(conv.id)
+  }, [])
+
+  // Switch to a different conversation
+  const switchConversation = useCallback((convId: string) => {
+    // Disconnect if connected
+    if (wsRef.current) {
+      wsRef.current.send(JSON.stringify({ type: 'disconnect' }))
+      wsRef.current.close()
+      wsRef.current = null
+    }
+    setConnected(false)
+    setCurrentConversationId(convId)
+  }, [])
+
+  // Delete current conversation
+  const deleteConversation = useCallback(() => {
+    if (!currentConversationId) return
+    
+    setConversations(prev => {
+      const filtered = prev.filter(c => c.id !== currentConversationId)
+      // Switch to next conversation or null
+      if (filtered.length > 0) {
+        setCurrentConversationId(filtered[0].id)
+      } else {
+        setCurrentConversationId(null)
+      }
+      return filtered
+    })
+  }, [currentConversationId])
+
+  // Clear all conversations
+  const clearAllHistory = useCallback(() => {
+    setConversations([])
+    setCurrentConversationId(null)
+    const key = getConversationsStorageKey(prInfo)
     if (key) {
       localStorage.removeItem(key)
     }
@@ -368,11 +470,52 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
           {connected && (
             <span className="badge badge-success badge-sm">Connected</span>
           )}
+          
+          {/* Conversation selector */}
+          {conversations.length > 0 && (
+            <select
+              className="select select-xs select-bordered ml-2 max-w-[200px]"
+              value={currentConversationId || ''}
+              onChange={(e) => switchConversation(e.target.value)}
+              disabled={connecting}
+            >
+              {conversations.map(conv => (
+                <option key={conv.id} value={conv.id}>
+                  {conv.title}
+                </option>
+              ))}
+            </select>
+          )}
+          
+          {/* New conversation button */}
+          <button
+            className="btn btn-xs btn-ghost"
+            onClick={newConversation}
+            title="New conversation"
+            disabled={connecting}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+            </svg>
+          </button>
         </div>
         <div className="flex items-center gap-2">
-          {messages.length > 0 && (
-            <button className="btn btn-xs btn-ghost text-error" onClick={clearHistory} title="Clear chat history">
-              Clear
+          {currentConversation && (
+            <button 
+              className="btn btn-xs btn-ghost text-error" 
+              onClick={deleteConversation} 
+              title="Delete this conversation"
+            >
+              Delete
+            </button>
+          )}
+          {conversations.length > 0 && (
+            <button 
+              className="btn btn-xs btn-ghost text-error" 
+              onClick={clearAllHistory} 
+              title="Clear all conversations"
+            >
+              Clear All
             </button>
           )}
           {connected && (
@@ -389,11 +532,11 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
       {!connected ? (
         /* Connection UI */
         <div className="flex-1 p-4 overflow-auto">
-          {/* Show previous chat history if exists */}
-          {messages.length > 0 && (
+          {/* Show current conversation history if exists */}
+          {currentConversation && messages.length > 0 && (
             <div className="max-w-2xl mx-auto mb-4 space-y-3 pb-4 border-b border-base-300">
               <div className="text-xs text-base-content/60 text-center sticky top-0 bg-base-200 py-1">
-                Previous conversation ({messages.length} messages)
+                {currentConversation.title} ({messages.length} messages)
               </div>
               {messages.map(msg => (
                 <div
@@ -420,7 +563,17 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
             </div>
           )}
           
-          <div className="max-w-md mx-auto space-y-4">
+          {/* No conversation selected prompt */}
+          {!currentConversation && (
+            <div className="max-w-md mx-auto mb-4 text-center">
+              <p className="text-base-content/60 mb-2">No conversation selected</p>
+              <button className="btn btn-sm btn-primary" onClick={newConversation}>
+                Start New Conversation
+              </button>
+            </div>
+          )}
+          
+          {currentConversation && <div className="max-w-md mx-auto space-y-4">
             <div className="form-control">
               <label className="label">
                 <span className="label-text">Select AI Agent</span>
@@ -489,10 +642,10 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
                   Connecting...
                 </>
               ) : (
-                'Connect'
+                messages.length > 0 ? 'Resume Conversation' : 'Connect'
               )}
             </button>
-          </div>
+          </div>}
         </div>
       ) : (
         /* Chat UI */

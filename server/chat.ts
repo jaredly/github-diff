@@ -34,9 +34,15 @@ function commandExists(cmd: string): boolean {
   }
 }
 
+interface ChatMessage {
+  role: 'user' | 'assistant' | 'system'
+  content: string
+}
+
 interface ChatSession {
   process: ChildProcess | null
   context: string
+  conversationHistory: ChatMessage[]
   agentId: string
 }
 
@@ -57,7 +63,8 @@ export function createChatSession(
   ws: WebSocket,
   agentId: string,
   diffContext: string,
-  prInfo: { owner: string; repo: string; number: number; title: string }
+  prInfo: { owner: string; repo: string; number: number; title: string },
+  conversationHistory: ChatMessage[] = []
 ): void {
   const agentConfig = AGENTS[agentId]
   if (!agentConfig) {
@@ -66,7 +73,7 @@ export function createChatSession(
   }
 
   // Build the system context
-  const systemContext = `You are a code review assistant helping review a GitHub Pull Request.
+  let systemContext = `You are a code review assistant helping review a GitHub Pull Request.
 
 PR: ${prInfo.owner}/${prInfo.repo}#${prInfo.number}
 Title: ${prInfo.title}
@@ -85,9 +92,21 @@ Help the user understand and review these changes. You can:
 
 Be concise and focus on what's relevant to the specific changes shown.`
 
+  // Filter out system messages from history and add previous conversation context
+  const relevantHistory = conversationHistory.filter(m => m.role !== 'system')
+  if (relevantHistory.length > 0) {
+    systemContext += `\n\n--- Previous conversation (for context) ---\n`
+    for (const msg of relevantHistory) {
+      const roleLabel = msg.role === 'user' ? 'User' : 'Assistant'
+      systemContext += `\n${roleLabel}: ${msg.content}\n`
+    }
+    systemContext += `\n--- End of previous conversation ---\n\nPlease continue helping with the code review, keeping the above conversation in mind.`
+  }
+
   const session: ChatSession = {
     process: null,
     context: systemContext,
+    conversationHistory: relevantHistory,
     agentId
   }
 

@@ -307,7 +307,7 @@ async function start() {
         switch (message.type) {
           case 'connect': {
             // Connect to an AI agent
-            const { agentId, selectedFiles } = message
+            const { agentId, selectedFiles, conversationHistory } = message
             
             // Build context from selected files or full diff
             let contextDiff = diffContent
@@ -339,7 +339,8 @@ async function start() {
               }
             }
             
-            createChatSession(ws, agentId, contextDiff, prInfoForChat)
+            // Pass conversation history for context continuity
+            createChatSession(ws, agentId, contextDiff, prInfoForChat, conversationHistory || [])
             break
           }
           
