@@ -51,6 +51,7 @@ export interface Comment {
   line: number
   side?: 'LEFT' | 'RIGHT'
   inReplyToId?: number
+  pending?: boolean
 }
 
 export interface GroupedComments {
@@ -62,11 +63,39 @@ export interface CommentsResponse {
   grouped: GroupedComments
 }
 
+// File categorization
+export type FileBucket = 'must_review' | 'skim' | 'cosmetic'
+
+export interface FileCategory {
+  path: string
+  bucket: FileBucket
+  reason: string
+  /** One or two sentences for must_review files, shown above the file when reviewing */
+  reviewNote?: string
+}
+
 // Diff response from API
 export interface DiffResponse {
   raw: string
   parsed: DiffFile[]
   files: string[]
+  categories?: FileCategory[]
+}
+
+// Session state from API
+export interface SessionState {
+  loaded: boolean
+  prInfo: PRInfo | null
+  fileCount: number
+  categorized: boolean
+  categories: FileCategory[]
+}
+
+// Agent info
+export interface Agent {
+  id: string
+  name: string
+  type: 'acp' | 'cli'
 }
 
 // View preferences

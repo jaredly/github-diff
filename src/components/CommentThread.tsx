@@ -35,11 +35,14 @@ export default function CommentThread({ comments, onCommentCreated }: CommentThr
             <span className="text-xs text-base-content/50">
               {new Date(comment.createdAt).toLocaleString()}
             </span>
+            {comment.pending && (
+              <span className="badge badge-warning badge-xs" title="This comment is pending - submit your review on GitHub to publish it">pending</span>
+            )}
             {comment.inReplyToId && (
               <span className="badge badge-ghost badge-xs">reply</span>
             )}
           </div>
-          <div className="text-sm whitespace-pre-wrap">{comment.body}</div>
+          <div className={`text-sm whitespace-pre-wrap ${comment.pending ? 'opacity-80' : ''}`}>{comment.body}</div>
         </div>
       ))}
       
