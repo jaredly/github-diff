@@ -1,7 +1,7 @@
 import { useState, useCallback, memo, useMemo } from 'react'
 import DiffLine from './DiffLine'
 import DiffLineSideBySide from './DiffLineSideBySide'
-import type { DiffFile, DiffChunk, DiffChange, GroupedComments, Comment, SideBySidePair } from '../types'
+import type { DiffFile, DiffChunk, DiffChange, GroupedComments, Comment, SideBySidePair, FileCategory } from '../types'
 
 // Detect language from file extension
 function getLanguage(filePath: string | undefined): string {
@@ -98,6 +98,7 @@ interface FileBlockProps {
   onCommentCreated: () => Promise<void>
   sideBySide: boolean
   ignoreWhitespace: boolean
+  category?: FileCategory
 }
 
 interface ActiveCommentLine {
@@ -113,7 +114,8 @@ const FileBlock = memo(function FileBlock({
   groupedComments,
   onCommentCreated,
   sideBySide,
-  ignoreWhitespace 
+  ignoreWhitespace,
+  category
 }: FileBlockProps) {
   const [activeCommentLine, setActiveCommentLine] = useState<ActiveCommentLine | null>(null)
   const language = getLanguage(filePath)
@@ -127,6 +129,19 @@ const FileBlock = memo(function FileBlock({
     if (file.from !== file.to) return <span className="badge badge-warning badge-xs">renamed</span>
     return null
   }, [file.new, file.deleted, file.from, file.to])
+  
+  const categoryBadge = useMemo(() => {
+    if (!category) return null
+    const colorClass = category.bucket === 'must_review' ? 'badge-error' :
+                       category.bucket === 'skim' ? 'badge-warning' : 'badge-success'
+    const label = category.bucket === 'must_review' ? 'must review' :
+                  category.bucket === 'skim' ? 'skim' : 'cosmetic'
+    return (
+      <span className={`badge badge-xs ${colorClass}`} title={category.reason}>
+        {label}
+      </span>
+    )
+  }, [category])
 
   const getCommentsForLine = useCallback((line: number): Comment[] => {
     const key = `${filePath}:${line}`
@@ -156,6 +171,7 @@ const FileBlock = memo(function FileBlock({
           ▶
         </span>
         <span className="font-mono text-sm flex-1 truncate">{filePath}</span>
+        {categoryBadge}
         {statusBadge}
         <span className="text-green-500 text-sm">+{additions}</span>
         <span className="text-red-500 text-sm">-{deletions}</span>

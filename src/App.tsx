@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import DiffViewer from './components/DiffViewer'
 import Header from './components/Header'
 import ChatPanel from './components/ChatPanel'
-import type { PRInfo, DiffResponse, CommentsResponse } from './types'
+import ImportView from './components/ImportView'
+import type { PRInfo, DiffResponse, CommentsResponse, FileBucket, FileCategory } from './types'
 
 // Get display path handling /dev/null
 function getDisplayPath(file: { from: string; to: string }): string {
@@ -11,6 +12,8 @@ function getDisplayPath(file: { from: string; to: string }): string {
   return file.to
 }
 
+type ViewFilter = 'all' | FileBucket
+
 function App() {
   const [prInfo, setPrInfo] = useState<PRInfo | null>(null)
   const [diff, setDiff] = useState<DiffResponse | null>(null)
@@ -18,30 +21,61 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
+  const [sessionLoaded, setSessionLoaded] = useState(false)
+  const [viewFilter, setViewFilter] = useState<ViewFilter>('all')
+  const [categories, setCategories] = useState<FileCategory[]>([])
 
+  // Check for existing session on mount
   useEffect(() => {
-    async function fetchData() {
+    async function checkSession() {
       try {
-        setLoading(true)
+        const res = await fetch('/api/session')
+        const data = await res.json()
         
-        const [prRes, diffRes, commentsRes] = await Promise.all([
-          fetch('/api/pr-info').then(r => r.json()),
-          fetch('/api/diff').then(r => r.json()),
-          fetch('/api/comments').then(r => r.json())
-        ])
-        
-        setPrInfo(prRes)
-        setDiff(diffRes)
-        setComments(commentsRes)
+        if (data.loaded) {
+          setSessionLoaded(true)
+          setCategories(data.categories || [])
+          await fetchData()
+        } else {
+          setLoading(false)
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unknown error')
-      } finally {
+        console.error('Error checking session:', err)
         setLoading(false)
       }
     }
     
-    fetchData()
+    checkSession()
   }, [])
+
+  async function fetchData() {
+    try {
+      setLoading(true)
+      
+      const [prRes, diffRes, commentsRes] = await Promise.all([
+        fetch('/api/pr-info').then(r => r.json()),
+        fetch('/api/diff').then(r => r.json()),
+        fetch('/api/comments').then(r => r.json())
+      ])
+      
+      setPrInfo(prRes)
+      setDiff(diffRes)
+      setComments(commentsRes)
+      
+      if (diffRes.categories) {
+        setCategories(diffRes.categories)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unknown error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleImportComplete = async () => {
+    setSessionLoaded(true)
+    await fetchData()
+  }
 
   const refreshComments = async () => {
     try {
@@ -61,6 +95,72 @@ function App() {
     if (!diff) return []
     return diff.parsed.map(file => getDisplayPath(file))
   }, [diff])
+
+  // Create a map of file path to category for quick lookup
+  const categoryMap = useMemo(() => {
+    const map = new Map<string, FileCategory>()
+    for (const cat of categories) {
+      map.set(cat.path, cat)
+    }
+    return map
+  }, [categories])
+
+  // Filter files based on view filter
+  const filteredDiff = useMemo(() => {
+    if (!diff || viewFilter === 'all') return diff
+    
+    const filteredParsed = diff.parsed.filter(file => {
+      const path = getDisplayPath(file)
+      const category = categoryMap.get(path)
+      return category?.bucket === viewFilter
+    })
+    
+    return {
+      ...diff,
+      parsed: filteredParsed,
+      files: filteredParsed.map(f => getDisplayPath(f))
+    }
+  }, [diff, viewFilter, categoryMap])
+
+  // Get counts for each bucket
+  const bucketCounts = useMemo(() => {
+    const counts = { all: 0, must_review: 0, skim: 0, cosmetic: 0 }
+    
+    if (!diff) return counts
+    
+    counts.all = diff.parsed.length
+    
+    for (const file of diff.parsed) {
+      const path = getDisplayPath(file)
+      const category = categoryMap.get(path)
+      if (category) {
+        counts[category.bucket]++
+      } else {
+        counts.must_review++ // Default uncategorized to must_review
+      }
+    }
+    
+    return counts
+  }, [diff, categoryMap])
+
+  const handleClearSession = async () => {
+    try {
+      await fetch('/api/clear', { method: 'POST' })
+      setPrInfo(null)
+      setDiff(null)
+      setComments({ comments: [], grouped: {} })
+      setCategories([])
+      setSessionLoaded(false)
+      setViewFilter('all')
+    } catch (err) {
+      console.error('Error clearing session:', err)
+    }
+  }
+
+  // Show import view if no session is loaded
+  if (!sessionLoaded && !loading) {
+    return <ImportView onImportComplete={handleImportComplete} />
+  }
 
   if (loading) {
     return (
@@ -82,15 +182,64 @@ function App() {
 
   return (
     <div className="min-h-screen bg-base-100">
-      <Header prInfo={prInfo} />
+      <Header prInfo={prInfo} onClearSession={handleClearSession} />
+      
+      {/* Bucket filter tabs */}
+      {categories.length > 0 && (
+        <div className="sticky top-0 z-40 bg-base-100 border-b border-base-300">
+          <div className="container mx-auto px-4 max-w-7xl">
+            <div className="tabs tabs-boxed bg-transparent py-2 gap-2">
+              <button
+                className={`tab ${viewFilter === 'all' ? 'tab-active' : ''}`}
+                onClick={() => setViewFilter('all')}
+              >
+                All ({bucketCounts.all})
+              </button>
+              <button
+                className={`tab ${viewFilter === 'must_review' ? 'tab-active bg-error text-error-content' : 'text-error'}`}
+                onClick={() => setViewFilter('must_review')}
+              >
+                Must Review ({bucketCounts.must_review})
+              </button>
+              <button
+                className={`tab ${viewFilter === 'skim' ? 'tab-active bg-warning text-warning-content' : 'text-warning'}`}
+                onClick={() => setViewFilter('skim')}
+              >
+                Just Skim ({bucketCounts.skim})
+              </button>
+              <button
+                className={`tab ${viewFilter === 'cosmetic' ? 'tab-active bg-success text-success-content' : 'text-success'}`}
+                onClick={() => setViewFilter('cosmetic')}
+              >
+                Cosmetic ({bucketCounts.cosmetic})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      
       <main className={`container mx-auto px-4 py-6 max-w-7xl ${chatOpen ? 'pb-96' : ''}`}>
-        {diff && prInfo && (
+        {filteredDiff && prInfo && (
           <DiffViewer 
-            files={diff.parsed} 
+            files={filteredDiff.parsed} 
             prInfo={prInfo}
             comments={comments}
             onCommentCreated={refreshComments}
+            categoryMap={categoryMap}
+            viewFilter={viewFilter}
           />
+        )}
+        
+        {filteredDiff && filteredDiff.parsed.length === 0 && viewFilter !== 'all' && (
+          <div className="text-center py-12 text-base-content/60">
+            <p className="text-lg">No files in this category</p>
+            <button
+              className="btn btn-ghost btn-sm mt-2"
+              onClick={() => setViewFilter('all')}
+            >
+              Show all files
+            </button>
+          </div>
         )}
       </main>
       

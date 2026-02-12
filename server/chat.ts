@@ -36,6 +36,12 @@ const AGENTS: Record<string, AgentConfig> = {
     args: ['-p'], // Print mode fallback
     promptMode: 'stdin'
   },
+  'copilot': {
+    type: 'acp',
+    name: 'GitHub Copilot',
+    command: 'copilot',
+    args: ['--acp'] // ACP mode
+  },
   'codex-acp': {
     type: 'acp',
     name: 'Codex',
@@ -539,4 +545,154 @@ export function closeSession(ws: WebSocket): void {
 
 export function hasSession(ws: WebSocket): boolean {
   return sessions.has(ws)
+}
+
+// Types for file categorization
+type FileBucket = 'must_review' | 'skim' | 'cosmetic'
+
+interface FileCategory {
+  path: string
+  bucket: FileBucket
+  reason: string
+}
+
+// Categorize files using an AI agent
+export async function categorizeFiles(
+  agentId: string,
+  diffContent: string,
+  files: string[],
+  prInfo: { owner: string; repo: string; number: number; title: string }
+): Promise<FileCategory[]> {
+  const agentConfig = AGENTS[agentId]
+  if (!agentConfig) {
+    throw new Error(`Unknown agent: ${agentId}`)
+  }
+
+  // For categorization, we always use CLI mode for simplicity
+  // Build the prompt
+  const prompt = `You are a code review assistant helping triage files in a GitHub Pull Request.
+
+PR: ${prInfo.owner}/${prInfo.repo}#${prInfo.number}
+Title: ${prInfo.title}
+
+Here are the files changed in this PR:
+${files.map(f => `- ${f}`).join('\n')}
+
+Here is the full diff:
+
+\`\`\`diff
+${diffContent}
+\`\`\`
+
+Your task is to categorize each file into one of three buckets:
+
+1. **must_review** - Important logic changes, security-sensitive code, complex algorithms, API changes, or anything that could introduce bugs or security issues
+2. **skim** - Worth looking at but less critical - minor logic changes, configuration updates, simple refactors
+3. **cosmetic** - Auto-generated code, formatting changes, type-only changes, import reorganization, or changes that are easily verified by the type checker
+
+Respond with a JSON array where each object has:
+- "path": the file path
+- "bucket": one of "must_review", "skim", or "cosmetic"
+- "reason": a brief explanation (1 sentence)
+
+IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
+[
+  {"path": "src/auth.ts", "bucket": "must_review", "reason": "Security-sensitive authentication logic changes"},
+  {"path": "package.json", "bucket": "skim", "reason": "Dependency updates"},
+  {"path": "src/types.ts", "bucket": "cosmetic", "reason": "Type definitions only"}
+]`
+
+  return new Promise((resolve, reject) => {
+    // Always use CLI mode for categorization (simpler, no session management needed)
+    const cliConfig = agentConfig.type === 'cli' 
+      ? agentConfig 
+      : (AGENTS['claude-cli'] || AGENTS['codex-cli'])
+    
+    if (!cliConfig || cliConfig.type !== 'cli') {
+      reject(new Error('No CLI agent available for categorization'))
+      return
+    }
+
+    const args = [...cliConfig.args]
+    if (cliConfig.promptMode === 'arg') {
+      args.push(prompt)
+    }
+
+    const proc = spawn(cliConfig.command, args, {
+      stdio: cliConfig.promptMode === 'stdin' ? ['pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe']
+    })
+
+    let output = ''
+    let errorOutput = ''
+
+    proc.stdout?.on('data', (data: Buffer) => {
+      output += data.toString()
+    })
+
+    proc.stderr?.on('data', (data: Buffer) => {
+      errorOutput += data.toString()
+    })
+
+    proc.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(errorOutput || `Process exited with code ${code}`))
+        return
+      }
+
+      try {
+        // Parse the JSON response - try to extract JSON from the output
+        const jsonMatch = output.match(/\[[\s\S]*\]/)
+        if (!jsonMatch) {
+          throw new Error('No JSON array found in response')
+        }
+        
+        const categories = JSON.parse(jsonMatch[0]) as FileCategory[]
+        
+        // Validate the response
+        const validBuckets = ['must_review', 'skim', 'cosmetic']
+        for (const cat of categories) {
+          if (!cat.path || !validBuckets.includes(cat.bucket)) {
+            throw new Error(`Invalid category entry: ${JSON.stringify(cat)}`)
+          }
+        }
+        
+        // Add any files that weren't categorized as "must_review" (safe default)
+        const categorizedPaths = new Set(categories.map(c => c.path))
+        for (const file of files) {
+          if (!categorizedPaths.has(file)) {
+            categories.push({
+              path: file,
+              bucket: 'must_review',
+              reason: 'Not categorized by AI - defaulting to must review'
+            })
+          }
+        }
+        
+        resolve(categories)
+      } catch (parseError) {
+        console.error('Failed to parse categorization response:', output)
+        reject(new Error(`Failed to parse AI response: ${parseError instanceof Error ? parseError.message : 'Unknown error'}`))
+      }
+    })
+
+    proc.on('error', (err) => {
+      reject(new Error(`Failed to start ${cliConfig.command}: ${err.message}`))
+    })
+
+    // Send prompt via stdin if needed
+    if (cliConfig.promptMode === 'stdin') {
+      proc.stdin?.write(prompt, (err) => {
+        if (err && (err as NodeJS.ErrnoException).code !== 'EPIPE') {
+          console.error('Error writing to stdin:', err)
+        }
+        proc.stdin?.end()
+      })
+
+      proc.stdin?.on('error', (err) => {
+        if ((err as NodeJS.ErrnoException).code !== 'EPIPE') {
+          console.error('stdin error:', err)
+        }
+      })
+    }
+  })
 }

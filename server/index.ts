@@ -2,54 +2,65 @@ import express, { Request, Response } from 'express'
 import cors from 'cors'
 import { createServer as createViteServer } from 'vite'
 import { createServer as createHttpServer } from 'http'
-import { readFileSync, existsSync } from 'fs'
-import { resolve } from 'path'
 import parseDiff from 'parse-diff'
 import { execa } from 'execa'
 import { WebSocketServer, WebSocket } from 'ws'
-import { getAvailableAgents, createChatSession, sendPrompt, cancelPrompt, closeSession } from './chat.js'
+import { getAvailableAgents, createChatSession, sendPrompt, cancelPrompt, closeSession, categorizeFiles } from './chat.js'
 
-// Parse CLI arguments
-const args = process.argv.slice(2)
-if (args.length < 2) {
-  console.error('Usage: pnpm dev <pr-url> <diff-file>')
-  console.error('Example: pnpm dev https://github.com/owner/repo/pull/123 ./changes.diff')
-  process.exit(1)
+// Types
+interface PRInfo {
+  owner: string
+  repo: string
+  number: number
+  title: string
+  body: string | null
+  state: string
+  user: string
+  head: string
+  base: string
+  url: string
 }
 
-const [prUrl, diffFilePath] = args
-
-// Parse PR URL
-const prUrlMatch = prUrl.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/)
-if (!prUrlMatch) {
-  console.error('Invalid PR URL. Expected format: https://github.com/owner/repo/pull/123')
-  process.exit(1)
+interface ParsedFile {
+  from: string
+  to: string
+  chunks?: Array<{
+    content: string
+    changes?: Array<{ content: string }>
+  }>
 }
 
-const [, owner, repo, prNumber] = prUrlMatch
+type FileBucket = 'must_review' | 'skim' | 'cosmetic'
 
-// Read and parse diff file
-const resolvedDiffPath = resolve(diffFilePath)
-if (!existsSync(resolvedDiffPath)) {
-  console.error(`Diff file not found: ${resolvedDiffPath}`)
-  process.exit(1)
+interface FileCategory {
+  path: string
+  bucket: FileBucket
+  reason: string
 }
 
-const diffContent = readFileSync(resolvedDiffPath, 'utf-8')
-const parsedDiff = parseDiff(diffContent)
+interface SessionState {
+  prInfo: PRInfo | null
+  diffContent: string
+  parsedDiff: ParsedFile[]
+  diffFiles: string[]
+  categories: FileCategory[]
+  categorized: boolean
+}
 
-// Extract file paths from diff
-const diffFiles = parsedDiff.map(file => file.to || file.from)
-
-console.log(`\n📋 PR: ${owner}/${repo}#${prNumber}`)
-console.log(`📄 Diff contains ${parsedDiff.length} file(s):`)
-diffFiles.forEach(f => console.log(`   - ${f}`))
-console.log('')
+// Session state - will be populated when user imports a PR
+let session: SessionState = {
+  prInfo: null,
+  diffContent: '',
+  parsedDiff: [],
+  diffFiles: [],
+  categories: [],
+  categorized: false
+}
 
 // Create Express app
 const app = express()
 app.use(cors())
-app.use(express.json())
+app.use(express.json({ limit: '50mb' })) // Large limit for big diffs
 
 // Helper to run gh CLI commands
 async function ghApi(endpoint: string, method = 'GET', data: Record<string, string> | null = null): Promise<unknown> {
@@ -76,6 +87,16 @@ async function ghApiRaw(endpoint: string, method: string, body: unknown): Promis
   return JSON.parse(result.stdout)
 }
 
+// Helper to fetch PR diff
+async function fetchPRDiff(owner: string, repo: string, prNumber: number): Promise<string> {
+  const result = await execa('gh', [
+    'api',
+    `/repos/${owner}/${repo}/pulls/${prNumber}`,
+    '-H', 'Accept: application/vnd.github.v3.diff'
+  ])
+  return result.stdout
+}
+
 interface PRResponse {
   title: string
   body: string | null
@@ -98,43 +119,165 @@ interface CommentResponse {
   in_reply_to_id?: number
 }
 
-// API: Get PR info
-app.get('/api/pr-info', async (_req: Request, res: Response) => {
+// API: Get current session state
+app.get('/api/session', (_req: Request, res: Response) => {
+  res.json({
+    loaded: session.prInfo !== null,
+    prInfo: session.prInfo,
+    fileCount: session.diffFiles.length,
+    categorized: session.categorized,
+    categories: session.categories
+  })
+})
+
+// API: Import a PR by URL
+app.post('/api/import', async (req: Request, res: Response) => {
   try {
+    const { prUrl } = req.body
+    
+    if (!prUrl) {
+      res.status(400).json({ error: 'Missing prUrl' })
+      return
+    }
+    
+    // Parse PR URL
+    const prUrlMatch = prUrl.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/)
+    if (!prUrlMatch) {
+      res.status(400).json({ error: 'Invalid PR URL. Expected format: https://github.com/owner/repo/pull/123' })
+      return
+    }
+    
+    const [, owner, repo, prNumberStr] = prUrlMatch
+    const prNumber = parseInt(prNumberStr)
+    
+    console.log(`\n📥 Importing PR: ${owner}/${repo}#${prNumber}`)
+    
+    // Fetch PR info
     const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`) as PRResponse
+    
+    // Fetch diff
+    console.log('   Fetching diff...')
+    const diffContent = await fetchPRDiff(owner, repo, prNumber)
+    const parsedDiff = parseDiff(diffContent)
+    const diffFiles = parsedDiff.map(file => {
+      if (file.to === '/dev/null' || !file.to) return file.from
+      if (file.from === '/dev/null' || !file.from) return file.to
+      return file.to
+    })
+    
+    // Update session state
+    session = {
+      prInfo: {
+        owner,
+        repo,
+        number: prNumber,
+        title: pr.title,
+        body: pr.body,
+        state: pr.state,
+        user: pr.user.login,
+        head: pr.head.sha,
+        base: pr.base.sha,
+        url: prUrl
+      },
+      diffContent,
+      parsedDiff: parsedDiff as ParsedFile[],
+      diffFiles,
+      categories: [],
+      categorized: false
+    }
+    
+    console.log(`   ✅ Loaded ${diffFiles.length} files`)
+    
     res.json({
-      owner,
-      repo,
-      number: parseInt(prNumber),
-      title: pr.title,
-      body: pr.body,
-      state: pr.state,
-      user: pr.user.login,
-      head: pr.head.sha,
-      base: pr.base.sha,
-      url: prUrl
+      success: true,
+      prInfo: session.prInfo,
+      fileCount: diffFiles.length,
+      files: diffFiles
     })
   } catch (error) {
-    console.error('Error fetching PR info:', error)
+    console.error('Error importing PR:', error)
     res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
   }
 })
 
+// API: Categorize files using AI
+app.post('/api/categorize', async (req: Request, res: Response) => {
+  try {
+    const { agentId } = req.body
+    
+    if (!session.prInfo) {
+      res.status(400).json({ error: 'No PR loaded. Import a PR first.' })
+      return
+    }
+    
+    if (!agentId) {
+      res.status(400).json({ error: 'Missing agentId' })
+      return
+    }
+    
+    console.log(`\n🤖 Categorizing ${session.diffFiles.length} files with ${agentId}...`)
+    
+    // Use the chat module to categorize files
+    const categories = await categorizeFiles(
+      agentId,
+      session.diffContent,
+      session.diffFiles,
+      session.prInfo
+    )
+    
+    session.categories = categories
+    session.categorized = true
+    
+    console.log('   ✅ Categorization complete')
+    console.log(`   - Must review: ${categories.filter(c => c.bucket === 'must_review').length}`)
+    console.log(`   - Skim: ${categories.filter(c => c.bucket === 'skim').length}`)
+    console.log(`   - Cosmetic: ${categories.filter(c => c.bucket === 'cosmetic').length}`)
+    
+    res.json({
+      success: true,
+      categories
+    })
+  } catch (error) {
+    console.error('Error categorizing files:', error)
+    res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
+  }
+})
+
+// API: Get PR info
+app.get('/api/pr-info', (_req: Request, res: Response) => {
+  if (!session.prInfo) {
+    res.status(400).json({ error: 'No PR loaded' })
+    return
+  }
+  res.json(session.prInfo)
+})
+
 // API: Get diff
 app.get('/api/diff', (_req: Request, res: Response) => {
+  if (!session.prInfo) {
+    res.status(400).json({ error: 'No PR loaded' })
+    return
+  }
   res.json({
-    raw: diffContent,
-    parsed: parsedDiff,
-    files: diffFiles
+    raw: session.diffContent,
+    parsed: session.parsedDiff,
+    files: session.diffFiles,
+    categories: session.categories
   })
 })
 
 // API: Get comments for files in the diff
 app.get('/api/comments', async (_req: Request, res: Response) => {
+  if (!session.prInfo) {
+    res.status(400).json({ error: 'No PR loaded' })
+    return
+  }
+  
   try {
-    const comments = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}/comments`) as CommentResponse[]
+    const { owner, repo, number } = session.prInfo
+    const comments = await ghApi(`/repos/${owner}/${repo}/pulls/${number}/comments`) as CommentResponse[]
     
-    const relevantComments = comments.filter(c => diffFiles.includes(c.path))
+    const relevantComments = comments.filter(c => session.diffFiles.includes(c.path))
     
     const grouped: Record<string, Array<{
       id: number
@@ -192,17 +335,23 @@ interface CreateCommentResponse {
 
 // API: Create a pending review comment
 app.post('/api/comment', async (req: Request<object, unknown, CreateCommentBody>, res: Response) => {
+  if (!session.prInfo) {
+    res.status(400).json({ error: 'No PR loaded' })
+    return
+  }
+  
   try {
     const { path, line, body, side = 'RIGHT' } = req.body
+    const { owner, repo, number } = session.prInfo
     
     if (!path || !line || !body) {
       res.status(400).json({ error: 'Missing required fields: path, line, body' })
       return
     }
     
-    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`) as PRResponse
+    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${number}`) as PRResponse
     
-    const comment = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${prNumber}/comments`, 'POST', {
+    const comment = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/comments`, 'POST', {
       body,
       commit_id: pr.head.sha,
       path,
@@ -241,15 +390,21 @@ interface ReplyResponse {
 
 // API: Reply to a comment
 app.post('/api/reply', async (req: Request<object, unknown, ReplyBody>, res: Response) => {
+  if (!session.prInfo) {
+    res.status(400).json({ error: 'No PR loaded' })
+    return
+  }
+  
   try {
     const { commentId, body } = req.body
+    const { owner, repo, number } = session.prInfo
     
     if (!commentId || !body) {
       res.status(400).json({ error: 'Missing required fields: commentId, body' })
       return
     }
     
-    const reply = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${prNumber}/comments/${commentId}/replies`, 'POST', {
+    const reply = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/comments/${commentId}/replies`, 'POST', {
       body
     }) as ReplyResponse
     
@@ -272,13 +427,18 @@ app.get('/api/agents', (_req: Request, res: Response) => {
   res.json(getAvailableAgents())
 })
 
-// Store PR info for ACP context
-const prInfoForChat = {
-  owner,
-  repo,
-  number: parseInt(prNumber),
-  title: '' // Will be populated on first PR info fetch
-}
+// API: Clear session (unload PR)
+app.post('/api/clear', (_req: Request, res: Response) => {
+  session = {
+    prInfo: null,
+    diffContent: '',
+    parsedDiff: [],
+    diffFiles: [],
+    categories: [],
+    categorized: false
+  }
+  res.json({ success: true })
+})
 
 // Start server
 const PORT = 3001
@@ -306,14 +466,19 @@ async function start() {
         
         switch (message.type) {
           case 'connect': {
+            if (!session.prInfo) {
+              ws.send(JSON.stringify({ type: 'error', message: 'No PR loaded' }))
+              return
+            }
+            
             // Connect to an AI agent
             const { agentId, selectedFiles, conversationHistory } = message
             
             // Build context from selected files or full diff
-            let contextDiff = diffContent
+            let contextDiff = session.diffContent
             if (selectedFiles && selectedFiles.length > 0) {
               // Filter diff to only include selected files
-              const selectedParsed = parsedDiff.filter(file => {
+              const selectedParsed = session.parsedDiff.filter(file => {
                 const filePath = file.to === '/dev/null' ? file.from : (file.to || file.from)
                 return selectedFiles.includes(filePath)
               })
@@ -329,14 +494,11 @@ async function start() {
               }).join('\n\n')
             }
             
-            // Fetch PR title if we don't have it yet
-            if (!prInfoForChat.title) {
-              try {
-                const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`) as PRResponse
-                prInfoForChat.title = pr.title
-              } catch {
-                prInfoForChat.title = 'Unknown'
-              }
+            const prInfoForChat = {
+              owner: session.prInfo.owner,
+              repo: session.prInfo.repo,
+              number: session.prInfo.number,
+              title: session.prInfo.title
             }
             
             // Pass conversation history for context continuity
@@ -378,9 +540,8 @@ async function start() {
   })
   
   server.listen(PORT, () => {
-    console.log(`🚀 Server running at http://localhost:${PORT}`)
-    console.log(`   Reviewing PR: ${prUrl}`)
-    console.log(`   Diff file: ${resolvedDiffPath}\n`)
+    console.log(`\n🚀 GitHub Diff Review server running at http://localhost:${PORT}`)
+    console.log(`   Open the URL to import a PR and start reviewing\n`)
   })
 }
 

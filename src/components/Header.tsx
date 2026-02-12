@@ -2,9 +2,10 @@ import type { PRInfo } from '../types'
 
 interface HeaderProps {
   prInfo: PRInfo | null
+  onClearSession?: () => void
 }
 
-export default function Header({ prInfo }: HeaderProps) {
+export default function Header({ prInfo, onClearSession }: HeaderProps) {
   if (!prInfo) return null
   
   return (
@@ -22,6 +23,14 @@ export default function Header({ prInfo }: HeaderProps) {
         </div>
         <div className="flex-none gap-2">
           <div className="badge badge-outline">{prInfo.state}</div>
+          {onClearSession && (
+            <button 
+              className="btn btn-sm btn-ghost"
+              onClick={onClearSession}
+            >
+              New PR
+            </button>
+          )}
           <a 
             href={prInfo.url} 
             target="_blank" 

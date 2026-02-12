@@ -62,11 +62,37 @@ export interface CommentsResponse {
   grouped: GroupedComments
 }
 
+// File categorization
+export type FileBucket = 'must_review' | 'skim' | 'cosmetic'
+
+export interface FileCategory {
+  path: string
+  bucket: FileBucket
+  reason: string
+}
+
 // Diff response from API
 export interface DiffResponse {
   raw: string
   parsed: DiffFile[]
   files: string[]
+  categories?: FileCategory[]
+}
+
+// Session state from API
+export interface SessionState {
+  loaded: boolean
+  prInfo: PRInfo | null
+  fileCount: number
+  categorized: boolean
+  categories: FileCategory[]
+}
+
+// Agent info
+export interface Agent {
+  id: string
+  name: string
+  type: 'acp' | 'cli'
 }
 
 // View preferences
