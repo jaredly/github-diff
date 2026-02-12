@@ -1,0 +1,70 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Custom styles for diff viewer */
+.diff-line {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.diff-addition {
+  background-color: rgba(46, 160, 67, 0.15);
+}
+
+.diff-deletion {
+  background-color: rgba(248, 81, 73, 0.15);
+}
+
+.diff-addition-dark {
+  background-color: rgba(46, 160, 67, 0.25);
+}
+
+.diff-deletion-dark {
+  background-color: rgba(248, 81, 73, 0.25);
+}
+
+.line-number {
+  @apply select-none text-gray-500 text-right pr-2 w-12 inline-block;
+  min-width: 3rem;
+}
+
+.diff-content {
+  @apply whitespace-pre;
+}
+
+/* Comment thread styling */
+.comment-thread {
+  @apply border-l-4 border-blue-500 bg-base-200 p-3 my-2 rounded-r;
+}
+
+.comment-input {
+  @apply w-full font-mono text-sm;
+}
+
+/* Syntax highlighter overrides */
+.syntax-line {
+  display: inline;
+}
+
+code[class*="language-"],
+pre[class*="language-"] {
+  background: transparent !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+/* Side-by-side view */
+.side-by-side-table {
+  table-layout: fixed;
+}
+
+.side-by-side-table td {
+  vertical-align: top;
+}
+
+/* Divider styling fix */
+.divider-horizontal {
+  @apply h-6 self-center;
+}
