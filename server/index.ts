@@ -250,9 +250,15 @@ app.post('/api/categorize', async (req: Request, res: Response) => {
     res.setHeader('Transfer-Encoding', 'chunked')
   }
 
+  const PROGRESS_INTERVAL_MS = 500
+  let lastProgressTime = 0
   const sendProgress = (charsReceived: number) => {
     if (!wantStream || res.writableEnded) return
-    res.write(JSON.stringify({ type: 'progress', chars: charsReceived }) + '\n')
+    const now = Date.now()
+    if (now - lastProgressTime >= PROGRESS_INTERVAL_MS || lastProgressTime === 0) {
+      lastProgressTime = now
+      res.write(JSON.stringify({ type: 'progress', chars: charsReceived }) + '\n')
+    }
   }
 
   try {
@@ -532,12 +538,12 @@ app.post('/api/reply', async (req: Request<object, unknown, ReplyBody>, res: Res
       return
     }
     
-    const { data: reply } = await octokit.rest.pulls.createReviewComment({
+    const { data: reply } = await octokit.rest.pulls.createReplyForReviewComment({
       owner,
       repo,
       pull_number: number,
-      body,
-      in_reply_to: commentId
+      comment_id: commentId,
+      body
     })
     
     res.json({
