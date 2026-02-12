@@ -86,8 +86,8 @@ class WebSocketAcpClient implements acp.Client {
     const denyPatterns = ['write', 'create', 'delete', 'remove', 'shell', 'bash', 'exec', 'run', 'edit', 'modify']
     const shouldDeny = denyPatterns.some(p => toolTitle.includes(p))
     
-    // Find deny option first
-    const denyOption = params.options.find(o => o.kind === 'deny' || o.kind === 'deny_all')
+    // Find reject option first (SDK uses reject_once / reject_always)
+    const denyOption = params.options.find(o => o.kind === 'reject_once' || o.kind === 'reject_always')
     
     if (shouldDeny && denyOption) {
       // Notify user that an action was blocked
@@ -108,8 +108,8 @@ class WebSocketAcpClient implements acp.Client {
       }
     }
     
-    // For non-dangerous operations, allow if possible
-    const allowOption = params.options.find(o => o.kind === 'allow' || o.kind === 'allow_all')
+    // For non-dangerous operations, allow if possible (SDK uses allow_once / allow_always)
+    const allowOption = params.options.find(o => o.kind === 'allow_once' || o.kind === 'allow_always')
     if (allowOption) {
       return {
         outcome: {
@@ -166,10 +166,10 @@ class WebSocketAcpClient implements acp.Client {
         case 'agent_thought_chunk':
           // Could optionally show thinking
           break
-        case 'config_options_update':
-          // Forward config options updates to the client
-          this.ws.send(JSON.stringify({ 
-            type: 'config_options_update', 
+        case 'config_option_update':
+          // Forward config option update to the client
+          this.ws.send(JSON.stringify({
+            type: 'config_options_update',
             configOptions: (update as { configOptions?: ConfigOption[] }).configOptions || []
           }))
           break
