@@ -229,46 +229,64 @@ app.post('/api/import', async (req: Request, res: Response) => {
   }
 })
 
-// API: Categorize files using AI
+// API: Categorize files using AI (optional stream=true for progress events)
 app.post('/api/categorize', async (req: Request, res: Response) => {
+  const { agentId, stream: wantStream } = req.body
+
+  if (!session.prInfo) {
+    res.status(400).json({ error: 'No PR loaded. Import a PR first.' })
+    return
+  }
+
+  if (!agentId) {
+    res.status(400).json({ error: 'Missing agentId' })
+    return
+  }
+
+  console.log(`\n🤖 Categorizing ${session.diffFiles.length} files with ${agentId}...`)
+
+  if (wantStream) {
+    res.setHeader('Content-Type', 'application/x-ndjson')
+    res.setHeader('Transfer-Encoding', 'chunked')
+  }
+
+  const sendProgress = (charsReceived: number) => {
+    if (!wantStream || res.writableEnded) return
+    res.write(JSON.stringify({ type: 'progress', chars: charsReceived }) + '\n')
+  }
+
   try {
-    const { agentId } = req.body
-    
-    if (!session.prInfo) {
-      res.status(400).json({ error: 'No PR loaded. Import a PR first.' })
-      return
-    }
-    
-    if (!agentId) {
-      res.status(400).json({ error: 'Missing agentId' })
-      return
-    }
-    
-    console.log(`\n🤖 Categorizing ${session.diffFiles.length} files with ${agentId}...`)
-    
-    // Use the chat module to categorize files
     const categories = await categorizeFiles(
       agentId,
       session.diffContent,
       session.diffFiles,
-      session.prInfo
+      session.prInfo,
+      wantStream ? sendProgress : undefined
     )
-    
+
     session.categories = categories
     session.categorized = true
-    
+
     console.log('   ✅ Categorization complete')
     console.log(`   - Must review: ${categories.filter(c => c.bucket === 'must_review').length}`)
     console.log(`   - Skim: ${categories.filter(c => c.bucket === 'skim').length}`)
     console.log(`   - Cosmetic: ${categories.filter(c => c.bucket === 'cosmetic').length}`)
-    
-    res.json({
-      success: true,
-      categories
-    })
+
+    if (wantStream) {
+      res.write(JSON.stringify({ type: 'done', categories }) + '\n')
+      res.end()
+    } else {
+      res.json({ success: true, categories })
+    }
   } catch (error) {
     console.error('Error categorizing files:', error)
-    res.status(500).json({ error: error instanceof Error ? error.message : 'Unknown error' })
+    const message = error instanceof Error ? error.message : 'Unknown error'
+    if (wantStream) {
+      res.write(JSON.stringify({ type: 'error', message }) + '\n')
+      res.end()
+    } else if (!res.headersSent) {
+      res.status(500).json({ error: message })
+    }
   }
 })
 

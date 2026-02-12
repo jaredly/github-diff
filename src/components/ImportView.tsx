@@ -16,6 +16,7 @@ export default function ImportView({ onImportComplete }: ImportViewProps) {
   const [fileCount, setFileCount] = useState(0)
   const [categories, setCategories] = useState<FileCategory[]>([])
   const [categorizationProgress, setCategorizationProgress] = useState('')
+  const [categorizeChars, setCategorizeChars] = useState(0)
 
   // Fetch available agents on mount
   useEffect(() => {
@@ -60,22 +61,59 @@ export default function ImportView({ onImportComplete }: ImportViewProps) {
       setFileCount(importData.fileCount)
       setStep('categorizing')
       setCategorizationProgress('Analyzing files with AI...')
+      setCategorizeChars(0)
 
-      // Categorize files
       const categorizeRes = await fetch('/api/categorize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ agentId: selectedAgent })
+        body: JSON.stringify({ agentId: selectedAgent, stream: true })
       })
 
       if (!categorizeRes.ok) {
-        const data = await categorizeRes.json()
+        const data = await categorizeRes.json().catch(() => ({}))
         throw new Error(data.error || 'Failed to categorize files')
       }
 
-      const categorizeData = await categorizeRes.json()
-      setCategories(categorizeData.categories)
-      setStep('complete')
+      const contentType = categorizeRes.headers.get('Content-Type') || ''
+      if (contentType.includes('application/x-ndjson')) {
+        const reader = categorizeRes.body?.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ''
+        if (!reader) throw new Error('No response body')
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const lines = buffer.split('\n')
+          buffer = lines.pop() ?? ''
+          for (const line of lines) {
+            if (!line.trim()) continue
+            const payload = JSON.parse(line) as { type: string; chars?: number; categories?: FileCategory[]; message?: string }
+            if (payload.type === 'progress' && typeof payload.chars === 'number') {
+              setCategorizeChars(payload.chars)
+            } else if (payload.type === 'done' && Array.isArray(payload.categories)) {
+              setCategories(payload.categories)
+              setStep('complete')
+              return
+            } else if (payload.type === 'error') {
+              throw new Error(payload.message ?? 'Categorization failed')
+            }
+          }
+        }
+        if (buffer.trim()) {
+          const payload = JSON.parse(buffer) as { type: string; categories?: FileCategory[]; message?: string }
+          if (payload.type === 'done' && Array.isArray(payload.categories)) {
+            setCategories(payload.categories)
+            setStep('complete')
+          } else if (payload.type === 'error') {
+            throw new Error(payload.message ?? 'Categorization failed')
+          }
+        }
+      } else {
+        const categorizeData = await categorizeRes.json()
+        setCategories(categorizeData.categories)
+        setStep('complete')
+      }
 
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unknown error')
@@ -209,6 +247,11 @@ export default function ImportView({ onImportComplete }: ImportViewProps) {
             <div className="flex flex-col items-center py-8">
               <span className="loading loading-spinner loading-lg mb-4"></span>
               <p className="text-lg mb-2">{categorizationProgress}</p>
+              {categorizeChars > 0 && (
+                <p className="text-base-content/60 mb-2">
+                  Received {categorizeChars.toLocaleString()} characters from AI...
+                </p>
+              )}
               <p className="text-base-content/60">
                 Analyzing {fileCount} files...
               </p>

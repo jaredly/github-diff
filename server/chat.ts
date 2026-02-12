@@ -195,6 +195,11 @@ class WebSocketAcpClient implements acp.Client {
 // ACP client that collects agent text output (for one-off categorization, no WebSocket)
 class CollectingAcpClient implements acp.Client {
   private chunks: string[] = []
+  private onChunk?: (chunk: string) => void
+
+  constructor(options?: { onChunk?: (chunk: string) => void }) {
+    this.onChunk = options?.onChunk
+  }
 
   getOutput(): string {
     return this.chunks.join('')
@@ -218,6 +223,7 @@ class CollectingAcpClient implements acp.Client {
     const update = params.update
     if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
       this.chunks.push(update.content.text)
+      this.onChunk?.(update.content.text)
     }
   }
 
@@ -679,12 +685,19 @@ interface FileCategory {
 async function categorizeViaAcp(
   config: AcpAgentConfig,
   prompt: string,
-  files: string[]
+  files: string[],
+  onProgress?: (charsReceived: number) => void
 ): Promise<FileCategory[]> {
   const proc = spawn(config.command, config.args, { stdio: ['pipe', 'pipe', 'inherit'] })
   const input = Writable.toWeb(proc.stdin!) as WritableStream<Uint8Array>
   const output = Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>
-  const client = new CollectingAcpClient()
+  let totalChars = 0
+  const client = new CollectingAcpClient({
+    onChunk: (chunk) => {
+      totalChars += chunk.length
+      onProgress?.(totalChars)
+    }
+  })
   const stream = acp.ndJsonStream(input, output)
   const connection = new acp.ClientSideConnection(() => client, stream)
 
@@ -728,7 +741,8 @@ export async function categorizeFiles(
   agentId: string,
   diffContent: string,
   files: string[],
-  prInfo: { owner: string; repo: string; number: number; title: string }
+  prInfo: { owner: string; repo: string; number: number; title: string },
+  onProgress?: (charsReceived: number) => void
 ): Promise<FileCategory[]> {
   const agentConfig = AGENTS[agentId]
   if (!agentConfig) {
@@ -770,7 +784,7 @@ IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
 
   // Use ACP when user selected an ACP agent (e.g. codex-acp) so auth matches chat
   if (agentConfig.type === 'acp') {
-    return categorizeViaAcp(agentConfig, prompt, files)
+    return categorizeViaAcp(agentConfig, prompt, files, onProgress)
   }
 
   return new Promise((resolve, reject) => {
@@ -806,6 +820,7 @@ IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
 
     proc.stdout?.on('data', (data: Buffer) => {
       output += data.toString()
+      onProgress?.(output.length)
     })
 
     proc.stderr?.on('data', (data: Buffer) => {
