@@ -2,10 +2,35 @@ import express, { Request, Response } from 'express'
 import cors from 'cors'
 import { createServer as createViteServer } from 'vite'
 import { createServer as createHttpServer } from 'http'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import { homedir } from 'os'
 import parseDiff from 'parse-diff'
-import { execa } from 'execa'
+import { Octokit } from 'octokit'
+import YAML from 'yaml'
 import { WebSocketServer, WebSocket } from 'ws'
 import { getAvailableAgents, createChatSession, sendPrompt, cancelPrompt, closeSession, categorizeFiles, setConfigOption } from './chat.js'
+
+// Load GitHub token from gh CLI config (~/.config/gh/hosts.yml) or GITHUB_TOKEN env
+function getGhAuth(): string {
+  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN
+  const configDir = process.env.GH_CONFIG_DIR || join(homedir(), '.config', 'gh')
+  for (const name of ['hosts.yml', 'hosts.yaml']) {
+    try {
+      const filePath = join(configDir, name)
+      const raw = readFileSync(filePath, 'utf8')
+      const hosts = YAML.parse(raw) as Record<string, { oauth_token?: string; user?: string; users?: Record<string, { oauth_token?: string }> }>
+      const github = hosts['github.com']
+      if (github?.oauth_token) return github.oauth_token
+      if (github?.user && github?.users?.[github.user]?.oauth_token) return github.users[github.user].oauth_token
+    } catch {
+      continue
+    }
+  }
+  throw new Error('No GitHub token found. Set GITHUB_TOKEN or run: gh auth login')
+}
+
+const octokit = new Octokit({ auth: getGhAuth() })
 
 // Types
 interface PRInfo {
@@ -59,42 +84,46 @@ let session: SessionState = {
 
 // Create Express app
 const app = express()
-app.use(cors())
+app.use(cors({
+  origin: ['http://localhost:3001', 'http://127.0.0.1:3001']
+}))
 app.use(express.json({ limit: '50mb' })) // Large limit for big diffs
 
-// Helper to run gh CLI commands
-async function ghApi(endpoint: string, method = 'GET', data: Record<string, string> | null = null): Promise<unknown> {
-  const args = ['api', endpoint, '-H', 'Accept: application/vnd.github+json']
-  
-  if (method !== 'GET') {
-    args.push('-X', method)
-  }
-  
-  if (data) {
-    for (const [key, value] of Object.entries(data)) {
-      args.push('-f', `${key}=${value}`)
+// File object from List pull request files API
+interface PRFile {
+  filename: string
+  previous_filename?: string | null
+  status: string
+  patch?: string | null
+}
+
+// Fetch all PR files via "List pull request files" (paginated), then build combined diff.
+// This ensures we have every file before building the diff or running categorization.
+async function fetchPRDiff(owner: string, repo: string, prNumber: number): Promise<string> {
+  const allFiles = await octokit.paginate(octokit.rest.pulls.listFiles, {
+    owner,
+    repo,
+    pull_number: prNumber,
+    per_page: 100
+  }) as PRFile[]
+
+  console.log(`   Fetched ${allFiles.length} files, building diff...`)
+
+  const parts: string[] = []
+  for (const file of allFiles) {
+    const from = file.status === 'added' ? '/dev/null' : (file.previous_filename ?? file.filename)
+    const to = file.status === 'removed' ? '/dev/null' : file.filename
+    const gitHeader = `diff --git a/${from} b/${to}`
+
+    if (file.patch) {
+      // GitHub's patch field starts with ---/+++, but parse-diff needs "diff --git" to see file boundaries
+      parts.push(file.patch.startsWith('diff ') ? file.patch : `${gitHeader}\n${file.patch}`)
+    } else {
+      // Binary or too-large file: minimal entry so file still appears in the list
+      parts.push(`${gitHeader}\n--- a/${from}\n+++ b/${to}\n(Binary or large file not shown)`)
     }
   }
-  
-  const result = await execa('gh', args)
-  return JSON.parse(result.stdout)
-}
-
-// Helper to run gh CLI with raw JSON body
-async function ghApiRaw(endpoint: string, method: string, body: unknown): Promise<unknown> {
-  const args = ['api', endpoint, '-H', 'Accept: application/vnd.github+json', '-X', method, '--input', '-']
-  const result = await execa('gh', args, { input: JSON.stringify(body) })
-  return JSON.parse(result.stdout)
-}
-
-// Helper to fetch PR diff
-async function fetchPRDiff(owner: string, repo: string, prNumber: number): Promise<string> {
-  const result = await execa('gh', [
-    'api',
-    `/repos/${owner}/${repo}/pulls/${prNumber}`,
-    '-H', 'Accept: application/vnd.github.v3.diff'
-  ])
-  return result.stdout
+  return parts.join('\n\n')
 }
 
 interface PRResponse {
@@ -153,7 +182,7 @@ app.post('/api/import', async (req: Request, res: Response) => {
     console.log(`\n📥 Importing PR: ${owner}/${repo}#${prNumber}`)
     
     // Fetch PR info
-    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`) as PRResponse
+    const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: prNumber })
     
     // Fetch diff
     console.log('   Fetching diff...')
@@ -276,9 +305,9 @@ app.get('/api/comments', async (_req: Request, res: Response) => {
   try {
     const { owner, repo, number } = session.prInfo
     
-    // Fetch published comments
-    const comments = await ghApi(`/repos/${owner}/${repo}/pulls/${number}/comments`) as CommentResponse[]
-    
+    // Fetch published review comments on the PR
+    const commentsList = await octokit.paginate(octokit.rest.pulls.listReviewComments, { owner, repo, pull_number: number })
+
     // Also fetch pending reviews to get pending comments
     interface ReviewResponse {
       id: number
@@ -296,15 +325,21 @@ app.get('/api/comments', async (_req: Request, res: Response) => {
       updated_at: string
       user: { login: string }
     }
-    
-    const reviews = await ghApi(`/repos/${owner}/${repo}/pulls/${number}/reviews`) as ReviewResponse[]
-    const pendingReviews = reviews.filter(r => r.state === 'PENDING')
-    
-    // Fetch comments from pending reviews
+
+    const { data: reviews } = await octokit.rest.pulls.listReviews({ owner, repo, pull_number: number })
+    const pendingReviews = (reviews as ReviewResponse[]).filter(r => r.state === 'PENDING')
+
+    // Fetch comments from pending reviews (API: list review comments for a specific review)
     const pendingCommentsArrays = await Promise.all(
       pendingReviews.map(async (review) => {
         try {
-          return await ghApi(`/repos/${owner}/${repo}/pulls/${number}/reviews/${review.id}/comments`) as PendingCommentResponse[]
+          const { data } = await octokit.request('GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/comments', {
+            owner,
+            repo,
+            pull_number: number,
+            review_id: review.id
+          })
+          return (Array.isArray(data) ? data : []) as PendingCommentResponse[]
         } catch {
           return []
         }
@@ -314,8 +349,8 @@ app.get('/api/comments', async (_req: Request, res: Response) => {
     
     // Combine and filter relevant comments
     const allComments = [
-      ...comments.map(c => ({ ...c, pending: false })),
-      ...pendingComments.map(c => ({ ...c, pending: true }))
+      ...commentsList.map((c: CommentResponse) => ({ ...c, pending: false })),
+      ...pendingComments.map((c: PendingCommentResponse) => ({ ...c, pending: true }))
     ]
     
     const relevantComments = allComments.filter(c => session.diffFiles.includes(c.path))
@@ -394,57 +429,49 @@ app.post('/api/comment', async (req: Request<object, unknown, CreateCommentBody>
       return
     }
     
-    const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${number}`) as PRResponse
-    
+    const { data: pr } = await octokit.rest.pulls.get({ owner, repo, pull_number: number })
+
     // Check for existing pending review
     interface ReviewResponse {
       id: number
       state: string
       user: { login: string }
     }
-    
-    const reviews = await ghApi(`/repos/${owner}/${repo}/pulls/${number}/reviews`) as ReviewResponse[]
-    const pendingReview = reviews.find(r => r.state === 'PENDING')
-    
-    let commentResult: { id: number }
-    
+
+    const { data: reviews } = await octokit.rest.pulls.listReviews({ owner, repo, pull_number: number })
+    const pendingReview = (reviews as ReviewResponse[]).find(r => r.state === 'PENDING')
+
+    let commentId: number
+
     if (pendingReview) {
-      // Add comment to existing pending review
-      commentResult = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/comments`, 'POST', {
+      const { data } = await octokit.request('POST /repos/{owner}/{repo}/pulls/{pull_number}/comments', {
+        owner,
+        repo,
+        pull_number: number,
         commit_id: pr.head.sha,
         path,
         line: parseInt(String(line)),
         side,
         body,
         pull_request_review_id: pendingReview.id
-      }) as { id: number }
+      })
+      commentId = data.id
     } else {
-      // Create a new pending review with this comment
-      interface PendingReviewResponse {
-        id: number
-        body: string | null
-        state: string
-        user: { login: string }
-      }
-      
-      const review = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/reviews`, 'POST', {
+      const { data: review } = await octokit.rest.pulls.createReview({
+        owner,
+        repo,
+        pull_number: number,
         commit_id: pr.head.sha,
         event: 'PENDING',
-        comments: [{
-          path,
-          line: parseInt(String(line)),
-          side,
-          body
-        }]
-      }) as PendingReviewResponse
-      
-      commentResult = { id: review.id }
+        comments: [{ path, line: parseInt(String(line)), side: side as 'LEFT' | 'RIGHT', body }]
+      })
+      commentId = review.id
     }
-    
+
     res.json({
-      id: commentResult.id,
+      id: commentId,
       body,
-      user: pr.user.login,
+      user: pr.user?.login ?? '',
       createdAt: new Date().toISOString(),
       path,
       line,
@@ -487,9 +514,13 @@ app.post('/api/reply', async (req: Request<object, unknown, ReplyBody>, res: Res
       return
     }
     
-    const reply = await ghApiRaw(`/repos/${owner}/${repo}/pulls/${number}/comments/${commentId}/replies`, 'POST', {
-      body
-    }) as ReplyResponse
+    const { data: reply } = await octokit.rest.pulls.createReviewComment({
+      owner,
+      repo,
+      pull_number: number,
+      body,
+      in_reply_to: commentId
+    })
     
     res.json({
       id: reply.id,
@@ -629,8 +660,8 @@ async function start() {
     })
   })
   
-  server.listen(PORT, () => {
-    console.log(`\n🚀 GitHub Diff Review server running at http://localhost:${PORT}`)
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`\n🚀 GitHub Diff Review server running at http://127.0.0.1:${PORT}`)
     console.log(`   Open the URL to import a PR and start reviewing\n`)
   })
 }
