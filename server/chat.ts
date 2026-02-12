@@ -192,6 +192,44 @@ class WebSocketAcpClient implements acp.Client {
   }
 }
 
+// ACP client that collects agent text output (for one-off categorization, no WebSocket)
+class CollectingAcpClient implements acp.Client {
+  private chunks: string[] = []
+
+  getOutput(): string {
+    return this.chunks.join('')
+  }
+
+  async requestPermission(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
+    const denyPatterns = ['write', 'create', 'delete', 'remove', 'shell', 'bash', 'exec', 'run', 'edit', 'modify']
+    const toolTitle = params.toolCall.title?.toLowerCase() || ''
+    const shouldDeny = denyPatterns.some(p => toolTitle.includes(p))
+    const denyOption = params.options.find((o: { kind?: string }) => o.kind === 'deny' || o.kind === 'deny_all')
+    if (shouldDeny && denyOption) {
+      return { outcome: { outcome: 'selected', optionId: denyOption.optionId } }
+    }
+    const allowOption = params.options.find((o: { kind?: string }) => o.kind === 'allow' || o.kind === 'allow_all')
+    if (allowOption) return { outcome: { outcome: 'selected', optionId: allowOption.optionId } }
+    if (denyOption) return { outcome: { outcome: 'selected', optionId: denyOption.optionId } }
+    return { outcome: { outcome: 'selected', optionId: params.options[0].optionId } }
+  }
+
+  async sessionUpdate(params: acp.SessionNotification): Promise<void> {
+    const update = params.update
+    if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
+      this.chunks.push(update.content.text)
+    }
+  }
+
+  async writeTextFile(_params: acp.WriteTextFileRequest): Promise<acp.WriteTextFileResponse> {
+    throw new Error('File system access is disabled for code review')
+  }
+
+  async readTextFile(_params: acp.ReadTextFileRequest): Promise<acp.ReadTextFileResponse> {
+    throw new Error('File system access is disabled for code review')
+  }
+}
+
 // Config option types (from ACP)
 interface ConfigOptionValue {
   value: string
@@ -637,6 +675,54 @@ interface FileCategory {
   reason: string
 }
 
+// Run categorization via ACP (same binary as chat, e.g. codex-acp) so auth is consistent
+async function categorizeViaAcp(
+  config: AcpAgentConfig,
+  prompt: string,
+  files: string[]
+): Promise<FileCategory[]> {
+  const proc = spawn(config.command, config.args, { stdio: ['pipe', 'pipe', 'inherit'] })
+  const input = Writable.toWeb(proc.stdin!) as WritableStream<Uint8Array>
+  const output = Readable.toWeb(proc.stdout!) as ReadableStream<Uint8Array>
+  const client = new CollectingAcpClient()
+  const stream = acp.ndJsonStream(input, output)
+  const connection = new acp.ClientSideConnection(() => client, stream)
+
+  try {
+    await connection.initialize({
+      protocolVersion: acp.PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } }
+    })
+    const sessionResult = await connection.newSession({ cwd: '/tmp', mcpServers: [] })
+    const sessionId = sessionResult.sessionId
+
+    await connection.prompt({
+      sessionId,
+      prompt: [{ type: 'text', text: prompt }]
+    })
+
+    const outputText = client.getOutput()
+    const jsonMatch = outputText.match(/\[[\s\S]*\]/)
+    if (!jsonMatch) throw new Error('No JSON array found in ACP response')
+    const categories = JSON.parse(jsonMatch[0]) as FileCategory[]
+    const validBuckets = ['must_review', 'skim', 'cosmetic']
+    for (const cat of categories) {
+      if (!cat.path || !validBuckets.includes(cat.bucket)) {
+        throw new Error(`Invalid category entry: ${JSON.stringify(cat)}`)
+      }
+    }
+    const categorizedPaths = new Set(categories.map(c => c.path))
+    for (const file of files) {
+      if (!categorizedPaths.has(file)) {
+        categories.push({ path: file, bucket: 'must_review', reason: 'Not categorized by AI - defaulting to must review' })
+      }
+    }
+    return categories
+  } finally {
+    try { proc.kill('SIGTERM') } catch { /* ignore */ }
+  }
+}
+
 // Categorize files using an AI agent
 export async function categorizeFiles(
   agentId: string,
@@ -649,7 +735,6 @@ export async function categorizeFiles(
     throw new Error(`Unknown agent: ${agentId}`)
   }
 
-  // For categorization, we always use CLI mode for simplicity
   // Build the prompt
   const prompt = `You are a code review assistant helping triage files in a GitHub Pull Request.
 
@@ -683,8 +768,12 @@ IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
   {"path": "src/types.ts", "bucket": "cosmetic", "reason": "Type definitions only"}
 ]`
 
+  // Use ACP when user selected an ACP agent (e.g. codex-acp) so auth matches chat
+  if (agentConfig.type === 'acp') {
+    return categorizeViaAcp(agentConfig, prompt, files)
+  }
+
   return new Promise((resolve, reject) => {
-    // Always use CLI mode for categorization (simpler, no session management needed)
     let cliConfig: CliAgentConfig | undefined = agentConfig.type === 'cli'
       ? (agentConfig as CliAgentConfig)
       : (AGENTS['claude-cli'] || AGENTS['codex-cli']) as CliAgentConfig | undefined
