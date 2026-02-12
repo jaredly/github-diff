@@ -457,12 +457,12 @@ app.post('/api/comment', async (req: Request<object, unknown, CreateCommentBody>
       })
       commentId = data.id
     } else {
+      // Omit event to create a PENDING review (docs: "By leaving this blank, you set the review action state to PENDING")
       const { data: review } = await octokit.rest.pulls.createReview({
         owner,
         repo,
         pull_number: number,
         commit_id: pr.head.sha,
-        event: 'PENDING',
         comments: [{ path, line: parseInt(String(line)), side: side as 'LEFT' | 'RIGHT', body }]
       })
       commentId = review.id

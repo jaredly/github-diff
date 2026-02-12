@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
-import DiffViewer from './components/DiffViewer'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import DiffViewer, { type DiffViewerHandle } from './components/DiffViewer'
 import Header from './components/Header'
 import ChatPanel from './components/ChatPanel'
 import ImportView from './components/ImportView'
@@ -24,6 +24,7 @@ function App() {
   const [sessionLoaded, setSessionLoaded] = useState(false)
   const [viewFilter, setViewFilter] = useState<ViewFilter>('all')
   const [categories, setCategories] = useState<FileCategory[]>([])
+  const diffViewerRef = useRef<DiffViewerHandle>(null)
 
   // Check for existing session on mount
   useEffect(() => {
@@ -220,8 +221,9 @@ function App() {
       
       <main className={`container mx-auto px-4 py-6 max-w-7xl ${chatOpen ? 'pb-96' : ''}`}>
         {filteredDiff && prInfo && (
-          <DiffViewer 
-            files={filteredDiff.parsed} 
+          <DiffViewer
+            ref={diffViewerRef}
+            files={filteredDiff.parsed}
             prInfo={prInfo}
             comments={comments}
             onCommentCreated={refreshComments}
@@ -249,6 +251,7 @@ function App() {
         prInfo={prInfo}
         isOpen={chatOpen}
         onToggle={toggleChat}
+        onScrollToFile={(path) => diffViewerRef.current?.scrollToFile(path)}
       />
     </div>
   )

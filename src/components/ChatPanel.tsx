@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, memo, useMemo } from 'react'
+import { useState, useEffect, useRef, useCallback, memo, useMemo, type ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import type { PRInfo } from '../types'
 
@@ -44,6 +44,23 @@ interface ChatPanelProps {
   prInfo: PRInfo | null
   isOpen: boolean
   onToggle: () => void
+  onScrollToFile?: (path: string) => void
+}
+
+function getBasename(path: string): string {
+  return path.split('/').pop() || path
+}
+
+function matchFilePath(files: string[], text: string): string | null {
+  const t = text.trim().replace(/^\//, '')
+  if (!t) return null
+  const exact = files.find(f => f === t || f === text.trim() || f.replace(/^\//, '') === t)
+  if (exact) return exact
+  const byBasename = files.find(f => getBasename(f) === getBasename(t))
+  if (byBasename) return byBasename
+  const bySuffix = files.find(f => f.endsWith('/' + t) || f === t)
+  if (bySuffix) return bySuffix
+  return null
 }
 
 // Storage key for conversations
@@ -108,7 +125,7 @@ const MIN_HEIGHT = 200
 const MAX_HEIGHT = 800
 const DEFAULT_HEIGHT = 350
 
-const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: ChatPanelProps) {
+const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle, onScrollToFile }: ChatPanelProps) {
   const [agents, setAgents] = useState<Agent[]>([])
   const [selectedAgent, setSelectedAgent] = useState<string>('')
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
@@ -137,6 +154,30 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
   )
   
   const messages = currentConversation?.messages || []
+
+  // Markdown: make file paths (full path or basename) clickable to scroll to that file in the diff
+  const markdownComponents = useMemo(() => ({
+    code: ({ node, inline, className, children, ...props }: { node?: unknown; inline?: boolean; className?: string; children?: ReactNode }) => {
+      const text = (Array.isArray(children) ? children.join('') : String(children ?? '')).trim()
+      const isLikelyInline = inline !== false && !text.includes('\n')
+      if (isLikelyInline && text && onScrollToFile) {
+        const fullPath = matchFilePath(files, text)
+        if (fullPath) {
+          return (
+            <button
+              type="button"
+              onClick={() => onScrollToFile(fullPath)}
+              className={`${className ?? ''} font-mono text-primary hover:underline cursor-pointer bg-base-300/50 px-1 rounded border border-primary/30`}
+              title={`Scroll to ${fullPath}`}
+            >
+              {children}
+            </button>
+          )
+        }
+      }
+      return <code className={className} {...props}>{children}</code>
+    }
+  }), [files, onScrollToFile])
 
   // Update messages for current conversation
   const setMessages = useCallback((updater: Message[] | ((prev: Message[]) => Message[])) => {
@@ -665,7 +706,7 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
                   } max-w-[85%]`}>
                     {msg.role === 'assistant' ? (
                       <div className="prose prose-sm prose-invert max-w-none">
-                        <ReactMarkdown>{msg.content}</ReactMarkdown>
+                        <ReactMarkdown components={markdownComponents}>{msg.content}</ReactMarkdown>
                       </div>
                     ) : (
                       msg.content
@@ -781,7 +822,7 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
                   {msg.content ? (
                     msg.role === 'assistant' ? (
                       <div className="prose prose-sm prose-invert max-w-none">
-                        <ReactMarkdown>{msg.content}</ReactMarkdown>
+                        <ReactMarkdown components={markdownComponents}>{msg.content}</ReactMarkdown>
                       </div>
                     ) : (
                       msg.content

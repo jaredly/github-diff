@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, memo, forwardRef, useImperativeHandle } from 'react'
 import FileBlock from './FileBlock'
 import ScrollMarker from './ScrollMarker'
 import type { PRInfo, DiffFile, CommentsResponse, ViewPrefs, GroupedComments, FileCategory } from '../types'
@@ -56,6 +56,10 @@ const MemoizedFileWrapper = memo(function FileWrapper({
 
 type ViewFilter = 'all' | 'must_review' | 'skim' | 'cosmetic'
 
+export interface DiffViewerHandle {
+  scrollToFile: (pathOrBasename: string) => void
+}
+
 interface DiffViewerProps {
   files: DiffFile[]
   prInfo: PRInfo
@@ -98,7 +102,7 @@ function getFileName(path: string): string {
   return path.split('/').pop() || path
 }
 
-export default function DiffViewer({ files, prInfo, comments, onCommentCreated, categoryMap, viewFilter }: DiffViewerProps) {
+const DiffViewer = forwardRef<DiffViewerHandle, DiffViewerProps>(function DiffViewer({ files, prInfo, comments, onCommentCreated, categoryMap, viewFilter }, ref) {
   const fileRefs = useRef<Map<string, HTMLDivElement>>(new Map())
   const [collapsedFiles, setCollapsedFiles] = useState<Record<string, boolean>>(() => {
     if (prInfo) {
@@ -241,6 +245,26 @@ export default function DiffViewer({ files, prInfo, comments, onCommentCreated, 
       fileRefs.current.delete(filePath)
     }
   }, [])
+
+  const scrollToFile = useCallback((pathOrBasename: string) => {
+    const path = pathOrBasename.trim()
+    if (!path) return
+    let el: HTMLDivElement | undefined
+    if (fileRefs.current.has(path)) {
+      el = fileRefs.current.get(path)
+    } else {
+      const basename = path.includes('/') ? path.split('/').pop()! : path
+      const fullPath = filePaths.find(fp => fp === path || fp.endsWith('/' + path) || getFileName(fp) === basename)
+      if (fullPath) el = fileRefs.current.get(fullPath)
+    }
+    if (el) {
+      const headerOffset = 120
+      const top = el.getBoundingClientRect().top + window.scrollY - headerOffset
+      window.scrollTo({ top, behavior: 'smooth' })
+    }
+  }, [filePaths])
+
+  useImperativeHandle(ref, () => ({ scrollToFile }), [scrollToFile])
   
   const toggleSideBySide = () => {
     setViewPrefs(prev => ({ ...prev, sideBySide: !prev.sideBySide }))
@@ -353,4 +377,6 @@ export default function DiffViewer({ files, prInfo, comments, onCommentCreated, 
       />
     </div>
   )
-}
+})
+
+export default DiffViewer
