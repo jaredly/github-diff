@@ -1,0 +1,216 @@
+import { ChildProcess, spawn } from 'child_process'
+import type { WebSocket } from 'ws'
+
+interface AgentConfig {
+  name: string
+  command: string
+  args: string[]
+  // Whether to pass context via stdin or as an argument
+  contextVia: 'stdin' | 'arg'
+}
+
+const AGENTS: Record<string, AgentConfig> = {
+  'claude': {
+    name: 'Claude CLI',
+    command: 'claude',
+    args: ['-p'], // -p for print mode (no interactive)
+    contextVia: 'stdin'
+  },
+  'codex': {
+    name: 'Codex CLI',
+    command: 'codex',
+    args: [],
+    contextVia: 'stdin'
+  }
+}
+
+interface ChatSession {
+  process: ChildProcess | null
+  context: string
+  agentId: string
+}
+
+// Active sessions by websocket
+const sessions = new Map<WebSocket, ChatSession>()
+
+export function getAvailableAgents() {
+  return Object.entries(AGENTS).map(([id, config]) => ({
+    id,
+    name: config.name
+  }))
+}
+
+export function createChatSession(
+  ws: WebSocket,
+  agentId: string,
+  diffContext: string,
+  prInfo: { owner: string; repo: string; number: number; title: string }
+): void {
+  const agentConfig = AGENTS[agentId]
+  if (!agentConfig) {
+    ws.send(JSON.stringify({ type: 'error', message: `Unknown agent: ${agentId}` }))
+    return
+  }
+
+  // Build the system context
+  const systemContext = `You are a code review assistant helping review a GitHub Pull Request.
+
+PR: ${prInfo.owner}/${prInfo.repo}#${prInfo.number}
+Title: ${prInfo.title}
+
+The user is reviewing a subset of the changes in this PR. Here is the diff they are looking at:
+
+\`\`\`diff
+${diffContext}
+\`\`\`
+
+Help the user understand and review these changes. You can:
+- Explain what specific changes do
+- Compare changes to other files if asked
+- Suggest improvements or identify potential issues
+- Answer questions about the code
+
+Be concise and focus on what's relevant to the specific changes shown.`
+
+  const session: ChatSession = {
+    process: null,
+    context: systemContext,
+    agentId
+  }
+
+  sessions.set(ws, session)
+
+  ws.send(JSON.stringify({ 
+    type: 'session-created', 
+    agentName: agentConfig.name
+  }))
+}
+
+export async function sendPrompt(ws: WebSocket, message: string): Promise<void> {
+  const session = sessions.get(ws)
+  if (!session) {
+    ws.send(JSON.stringify({ type: 'error', message: 'No active session' }))
+    return
+  }
+
+  const agentConfig = AGENTS[session.agentId]
+  if (!agentConfig) {
+    ws.send(JSON.stringify({ type: 'error', message: 'Invalid agent' }))
+    return
+  }
+
+  // Build the full prompt with context
+  const fullPrompt = `${session.context}\n\nUser question: ${message}`
+
+  try {
+    // Spawn the CLI process
+    const args = [...agentConfig.args]
+    const proc = spawn(agentConfig.command, args, {
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+
+    session.process = proc
+
+    let outputBuffer = ''
+    let errorBuffer = ''
+    let hasError = false
+
+    // Handle stdin errors (e.g., EPIPE if process exits early)
+    proc.stdin?.on('error', (err) => {
+      // Ignore EPIPE - process may have exited, we'll handle it in 'close'
+      if ((err as NodeJS.ErrnoException).code !== 'EPIPE') {
+        console.error('stdin error:', err)
+      }
+    })
+
+    // Handle stdout - stream chunks to the client
+    proc.stdout?.on('data', (data: Buffer) => {
+      const chunk = data.toString()
+      outputBuffer += chunk
+      try {
+        ws.send(JSON.stringify({ type: 'chunk', content: chunk }))
+      } catch {
+        // WebSocket may be closed
+      }
+    })
+
+    // Handle stderr
+    proc.stderr?.on('data', (data: Buffer) => {
+      errorBuffer += data.toString()
+    })
+
+    // Handle process completion
+    proc.on('close', (code) => {
+      session.process = null
+      
+      if (hasError) return // Already sent error
+      
+      try {
+        if (code === 0) {
+          ws.send(JSON.stringify({ type: 'done', content: outputBuffer }))
+        } else {
+          ws.send(JSON.stringify({ 
+            type: 'error', 
+            message: errorBuffer || `Process exited with code ${code}` 
+          }))
+        }
+      } catch {
+        // WebSocket may be closed
+      }
+    })
+
+    proc.on('error', (err) => {
+      session.process = null
+      hasError = true
+      try {
+        ws.send(JSON.stringify({ 
+          type: 'error', 
+          message: `Failed to start ${agentConfig.name}: ${err.message}. Make sure '${agentConfig.command}' is installed and in your PATH.`
+        }))
+      } catch {
+        // WebSocket may be closed
+      }
+    })
+
+    // Send the prompt to stdin and close it
+    proc.stdin?.write(fullPrompt, (err) => {
+      if (err && (err as NodeJS.ErrnoException).code !== 'EPIPE') {
+        console.error('Error writing to stdin:', err)
+      }
+      proc.stdin?.end()
+    })
+
+  } catch (error) {
+    try {
+      ws.send(JSON.stringify({ 
+        type: 'error', 
+        message: error instanceof Error ? error.message : 'Unknown error' 
+      }))
+    } catch {
+      // WebSocket may be closed
+    }
+  }
+}
+
+export function cancelPrompt(ws: WebSocket): void {
+  const session = sessions.get(ws)
+  if (session?.process) {
+    session.process.kill('SIGTERM')
+    session.process = null
+    ws.send(JSON.stringify({ type: 'cancelled' }))
+  }
+}
+
+export function closeSession(ws: WebSocket): void {
+  const session = sessions.get(ws)
+  if (session) {
+    if (session.process) {
+      session.process.kill('SIGTERM')
+    }
+    sessions.delete(ws)
+  }
+}
+
+export function hasSession(ws: WebSocket): boolean {
+  return sessions.has(ws)
+}

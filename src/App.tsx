@@ -1,7 +1,15 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import DiffViewer from './components/DiffViewer'
 import Header from './components/Header'
+import ChatPanel from './components/ChatPanel'
 import type { PRInfo, DiffResponse, CommentsResponse } from './types'
+
+// Get display path handling /dev/null
+function getDisplayPath(file: { from: string; to: string }): string {
+  if (file.to === '/dev/null' || !file.to) return file.from
+  if (file.from === '/dev/null' || !file.from) return file.to
+  return file.to
+}
 
 function App() {
   const [prInfo, setPrInfo] = useState<PRInfo | null>(null)
@@ -9,6 +17,7 @@ function App() {
   const [comments, setComments] = useState<CommentsResponse>({ comments: [], grouped: {} })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [chatOpen, setChatOpen] = useState(false)
 
   useEffect(() => {
     async function fetchData() {
@@ -42,6 +51,16 @@ function App() {
       console.error('Error refreshing comments:', err)
     }
   }
+  
+  const toggleChat = useCallback(() => {
+    setChatOpen(prev => !prev)
+  }, [])
+  
+  // Get file paths for the chat panel
+  const filePaths = useMemo(() => {
+    if (!diff) return []
+    return diff.parsed.map(file => getDisplayPath(file))
+  }, [diff])
 
   if (loading) {
     return (
@@ -64,7 +83,7 @@ function App() {
   return (
     <div className="min-h-screen bg-base-100">
       <Header prInfo={prInfo} />
-      <main className="container mx-auto px-4 py-6 max-w-7xl">
+      <main className={`container mx-auto px-4 py-6 max-w-7xl ${chatOpen ? 'pb-96' : ''}`}>
         {diff && prInfo && (
           <DiffViewer 
             files={diff.parsed} 
@@ -74,6 +93,13 @@ function App() {
           />
         )}
       </main>
+      
+      {/* AI Chat Panel */}
+      <ChatPanel
+        files={filePaths}
+        isOpen={chatOpen}
+        onToggle={toggleChat}
+      />
     </div>
   )
 }

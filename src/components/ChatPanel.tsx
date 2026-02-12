@@ -1,0 +1,395 @@
+import { useState, useEffect, useRef, useCallback, memo } from 'react'
+
+interface Agent {
+  id: string
+  name: string
+}
+
+interface Message {
+  id: string
+  role: 'user' | 'assistant' | 'system'
+  content: string
+  timestamp: Date
+}
+
+interface ChatPanelProps {
+  files: string[]
+  isOpen: boolean
+  onToggle: () => void
+}
+
+const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanelProps) {
+  const [agents, setAgents] = useState<Agent[]>([])
+  const [selectedAgent, setSelectedAgent] = useState<string>('')
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([])
+  const [useAllFiles, setUseAllFiles] = useState(true)
+  const [connected, setConnected] = useState(false)
+  const [connecting, setConnecting] = useState(false)
+  const [messages, setMessages] = useState<Message[]>([])
+  const [input, setInput] = useState('')
+  const [sending, setSending] = useState(false)
+  const wsRef = useRef<WebSocket | null>(null)
+  const messagesEndRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  // Fetch available agents
+  useEffect(() => {
+    fetch('/api/agents')
+      .then(r => r.json())
+      .then(data => {
+        setAgents(data)
+        if (data.length > 0) {
+          setSelectedAgent(data[0].id)
+        }
+      })
+      .catch(console.error)
+  }, [])
+
+  // Auto-scroll to bottom on new messages
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages])
+
+  // Focus input when panel opens
+  useEffect(() => {
+    if (isOpen && connected) {
+      inputRef.current?.focus()
+    }
+  }, [isOpen, connected])
+
+  const connect = useCallback(() => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) return
+
+    setConnecting(true)
+    const ws = new WebSocket(`ws://${window.location.host}/ws/chat`)
+    wsRef.current = ws
+
+    ws.onopen = () => {
+      // Send connect message with agent and file selection
+      ws.send(JSON.stringify({
+        type: 'connect',
+        agentId: selectedAgent,
+        selectedFiles: useAllFiles ? [] : selectedFiles
+      }))
+    }
+
+    ws.onmessage = (event) => {
+      const data = JSON.parse(event.data)
+      
+      switch (data.type) {
+        case 'session-created':
+          setConnected(true)
+          setConnecting(false)
+          setMessages([{
+            id: crypto.randomUUID(),
+            role: 'system',
+            content: `Connected to ${data.agentName}. Ask me anything about the diff!`,
+            timestamp: new Date()
+          }])
+          break
+          
+        case 'chunk':
+          // Handle streaming chunks from the CLI
+          setMessages(prev => {
+            const lastMsg = prev[prev.length - 1]
+            if (lastMsg?.role === 'assistant' && lastMsg.id.startsWith('streaming-')) {
+              return [
+                ...prev.slice(0, -1),
+                { ...lastMsg, content: lastMsg.content + data.content }
+              ]
+            }
+            return prev
+          })
+          break
+          
+        case 'done':
+          setSending(false)
+          // Finalize the streaming message
+          setMessages(prev => {
+            const lastMsg = prev[prev.length - 1]
+            if (lastMsg?.role === 'assistant' && lastMsg.id.startsWith('streaming-')) {
+              return [
+                ...prev.slice(0, -1),
+                { ...lastMsg, id: crypto.randomUUID() }
+              ]
+            }
+            return prev
+          })
+          break
+          
+        case 'cancelled':
+          setSending(false)
+          setMessages(prev => {
+            const lastMsg = prev[prev.length - 1]
+            if (lastMsg?.role === 'assistant' && lastMsg.id.startsWith('streaming-')) {
+              if (lastMsg.content) {
+                return [
+                  ...prev.slice(0, -1),
+                  { ...lastMsg, id: crypto.randomUUID(), content: lastMsg.content + ' [cancelled]' }
+                ]
+              }
+              // Remove empty streaming message
+              return prev.slice(0, -1)
+            }
+            return prev
+          })
+          break
+          
+        case 'error':
+          setSending(false)
+          // Remove empty streaming message if present
+          setMessages(prev => {
+            const lastMsg = prev[prev.length - 1]
+            const filtered = (lastMsg?.role === 'assistant' && lastMsg.id.startsWith('streaming-') && !lastMsg.content)
+              ? prev.slice(0, -1)
+              : prev
+            return [...filtered, {
+              id: crypto.randomUUID(),
+              role: 'system',
+              content: `Error: ${data.message}`,
+              timestamp: new Date()
+            }]
+          })
+          break
+          
+        case 'disconnected':
+          setConnected(false)
+          setMessages(prev => [...prev, {
+            id: crypto.randomUUID(),
+            role: 'system',
+            content: 'Disconnected.',
+            timestamp: new Date()
+          }])
+          break
+      }
+    }
+
+    ws.onerror = () => {
+      setConnecting(false)
+      setConnected(false)
+    }
+
+    ws.onclose = () => {
+      setConnected(false)
+      setConnecting(false)
+    }
+  }, [selectedAgent, selectedFiles, useAllFiles])
+
+  const disconnect = useCallback(() => {
+    if (wsRef.current) {
+      wsRef.current.send(JSON.stringify({ type: 'disconnect' }))
+      wsRef.current.close()
+      wsRef.current = null
+    }
+    setConnected(false)
+    setMessages([])
+  }, [])
+
+  const sendMessage = useCallback(() => {
+    if (!input.trim() || !wsRef.current || sending) return
+
+    const userMessage: Message = {
+      id: crypto.randomUUID(),
+      role: 'user',
+      content: input.trim(),
+      timestamp: new Date()
+    }
+    
+    setMessages(prev => [...prev, userMessage])
+    setSending(true)
+    
+    // Add placeholder for assistant response
+    setMessages(prev => [...prev, {
+      id: 'streaming-' + crypto.randomUUID(),
+      role: 'assistant',
+      content: '',
+      timestamp: new Date()
+    }])
+    
+    wsRef.current.send(JSON.stringify({
+      type: 'prompt',
+      text: input.trim()
+    }))
+    
+    setInput('')
+  }, [input, sending])
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      sendMessage()
+    }
+  }
+
+  const toggleFile = (filePath: string) => {
+    setSelectedFiles(prev => 
+      prev.includes(filePath)
+        ? prev.filter(f => f !== filePath)
+        : [...prev, filePath]
+    )
+  }
+
+  if (!isOpen) {
+    return (
+      <button
+        onClick={onToggle}
+        className="fixed bottom-4 right-4 btn btn-primary btn-circle shadow-lg z-50"
+        title="Open AI Chat"
+      >
+        <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
+        </svg>
+      </button>
+    )
+  }
+
+  return (
+    <div className="fixed bottom-0 left-0 right-0 bg-base-200 border-t border-base-300 shadow-lg z-50 flex flex-col" style={{ height: '350px' }}>
+      {/* Header */}
+      <div className="flex items-center justify-between px-4 py-2 bg-base-300 border-b border-base-300">
+        <div className="flex items-center gap-2">
+          <span className="font-semibold">AI Assistant</span>
+          {connected && (
+            <span className="badge badge-success badge-sm">Connected</span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {connected && (
+            <button className="btn btn-xs btn-ghost" onClick={disconnect}>
+              Disconnect
+            </button>
+          )}
+          <button className="btn btn-xs btn-ghost" onClick={onToggle}>
+            ✕
+          </button>
+        </div>
+      </div>
+      
+      {!connected ? (
+        /* Connection UI */
+        <div className="flex-1 p-4 overflow-auto">
+          <div className="max-w-md mx-auto space-y-4">
+            <div className="form-control">
+              <label className="label">
+                <span className="label-text">Select AI Agent</span>
+              </label>
+              <select
+                className="select select-bordered w-full"
+                value={selectedAgent}
+                onChange={(e) => setSelectedAgent(e.target.value)}
+                disabled={connecting}
+              >
+                {agents.map(agent => (
+                  <option key={agent.id} value={agent.id}>{agent.name}</option>
+                ))}
+              </select>
+            </div>
+            
+            <div className="form-control">
+              <label className="label cursor-pointer justify-start gap-2">
+                <input
+                  type="checkbox"
+                  className="checkbox checkbox-sm"
+                  checked={useAllFiles}
+                  onChange={(e) => setUseAllFiles(e.target.checked)}
+                  disabled={connecting}
+                />
+                <span className="label-text">Include all files in context</span>
+              </label>
+            </div>
+            
+            {!useAllFiles && (
+              <div className="form-control">
+                <label className="label">
+                  <span className="label-text">Select files to include</span>
+                </label>
+                <div className="max-h-32 overflow-auto border border-base-300 rounded-lg p-2 space-y-1">
+                  {files.map(file => (
+                    <label key={file} className="flex items-center gap-2 cursor-pointer hover:bg-base-300 p-1 rounded">
+                      <input
+                        type="checkbox"
+                        className="checkbox checkbox-xs"
+                        checked={selectedFiles.includes(file)}
+                        onChange={() => toggleFile(file)}
+                        disabled={connecting}
+                      />
+                      <span className="text-xs font-mono truncate">{file}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            
+            <button
+              className="btn btn-primary w-full"
+              onClick={connect}
+              disabled={connecting || !selectedAgent}
+            >
+              {connecting ? (
+                <>
+                  <span className="loading loading-spinner loading-sm"></span>
+                  Connecting...
+                </>
+              ) : (
+                'Connect'
+              )}
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* Chat UI */
+        <>
+          <div className="flex-1 overflow-auto p-4 space-y-3">
+            {messages.map(msg => (
+              <div
+                key={msg.id}
+                className={`chat ${msg.role === 'user' ? 'chat-end' : 'chat-start'}`}
+              >
+                <div className={`chat-bubble ${
+                  msg.role === 'user' 
+                    ? 'chat-bubble-primary' 
+                    : msg.role === 'system'
+                    ? 'chat-bubble-info'
+                    : ''
+                } ${msg.content === '' ? 'opacity-50' : ''}`}>
+                  {msg.content || (
+                    <span className="loading loading-dots loading-sm"></span>
+                  )}
+                </div>
+              </div>
+            ))}
+            <div ref={messagesEndRef} />
+          </div>
+          
+          <div className="p-3 border-t border-base-300">
+            <div className="flex gap-2">
+              <textarea
+                ref={inputRef}
+                className="textarea textarea-bordered flex-1 min-h-[2.5rem] max-h-24 resize-none"
+                placeholder="Ask about the diff..."
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                disabled={sending}
+                rows={1}
+              />
+              <button
+                className="btn btn-primary"
+                onClick={sendMessage}
+                disabled={!input.trim() || sending}
+              >
+                {sending ? (
+                  <span className="loading loading-spinner loading-sm"></span>
+                ) : (
+                  'Send'
+                )}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  )
+})
+
+export default ChatPanel

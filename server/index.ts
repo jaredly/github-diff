@@ -1,10 +1,13 @@
 import express, { Request, Response } from 'express'
 import cors from 'cors'
 import { createServer as createViteServer } from 'vite'
+import { createServer as createHttpServer } from 'http'
 import { readFileSync, existsSync } from 'fs'
 import { resolve } from 'path'
 import parseDiff from 'parse-diff'
 import { execa } from 'execa'
+import { WebSocketServer, WebSocket } from 'ws'
+import { getAvailableAgents, createChatSession, sendPrompt, cancelPrompt, closeSession } from './chat.js'
 
 // Parse CLI arguments
 const args = process.argv.slice(2)
@@ -264,6 +267,19 @@ app.post('/api/reply', async (req: Request<object, unknown, ReplyBody>, res: Res
   }
 })
 
+// API: Get available AI agents
+app.get('/api/agents', (_req: Request, res: Response) => {
+  res.json(getAvailableAgents())
+})
+
+// Store PR info for ACP context
+const prInfoForChat = {
+  owner,
+  repo,
+  number: parseInt(prNumber),
+  title: '' // Will be populated on first PR info fetch
+}
+
 // Start server
 const PORT = 3001
 
@@ -275,7 +291,92 @@ async function start() {
   
   app.use(vite.middlewares)
   
-  app.listen(PORT, () => {
+  // Create HTTP server
+  const server = createHttpServer(app)
+  
+  // Create WebSocket server for chat
+  const wss = new WebSocketServer({ server, path: '/ws/chat' })
+  
+  wss.on('connection', (ws: WebSocket) => {
+    console.log('Chat WebSocket connected')
+    
+    ws.on('message', async (data) => {
+      try {
+        const message = JSON.parse(data.toString())
+        
+        switch (message.type) {
+          case 'connect': {
+            // Connect to an AI agent
+            const { agentId, selectedFiles } = message
+            
+            // Build context from selected files or full diff
+            let contextDiff = diffContent
+            if (selectedFiles && selectedFiles.length > 0) {
+              // Filter diff to only include selected files
+              const selectedParsed = parsedDiff.filter(file => {
+                const filePath = file.to === '/dev/null' ? file.from : (file.to || file.from)
+                return selectedFiles.includes(filePath)
+              })
+              // Rebuild diff string for selected files
+              contextDiff = selectedParsed.map(file => {
+                const header = `diff --git a/${file.from} b/${file.to}\n`
+                const chunks = file.chunks?.map(chunk => {
+                  const chunkHeader = chunk.content + '\n'
+                  const changes = chunk.changes?.map(c => c.content).join('\n') || ''
+                  return chunkHeader + changes
+                }).join('\n') || ''
+                return header + chunks
+              }).join('\n\n')
+            }
+            
+            // Fetch PR title if we don't have it yet
+            if (!prInfoForChat.title) {
+              try {
+                const pr = await ghApi(`/repos/${owner}/${repo}/pulls/${prNumber}`) as PRResponse
+                prInfoForChat.title = pr.title
+              } catch {
+                prInfoForChat.title = 'Unknown'
+              }
+            }
+            
+            createChatSession(ws, agentId, contextDiff, prInfoForChat)
+            break
+          }
+          
+          case 'prompt': {
+            // Send a message to the connected agent
+            await sendPrompt(ws, message.text)
+            break
+          }
+          
+          case 'cancel': {
+            // Cancel ongoing prompt
+            cancelPrompt(ws)
+            break
+          }
+          
+          case 'disconnect': {
+            closeSession(ws)
+            ws.send(JSON.stringify({ type: 'disconnected' }))
+            break
+          }
+        }
+      } catch (error) {
+        console.error('WebSocket message error:', error)
+        ws.send(JSON.stringify({ 
+          type: 'error', 
+          message: error instanceof Error ? error.message : 'Unknown error' 
+        }))
+      }
+    })
+    
+    ws.on('close', () => {
+      console.log('Chat WebSocket disconnected')
+      closeSession(ws)
+    })
+  })
+  
+  server.listen(PORT, () => {
     console.log(`🚀 Server running at http://localhost:${PORT}`)
     console.log(`   Reviewing PR: ${prUrl}`)
     console.log(`   Diff file: ${resolvedDiffPath}\n`)
