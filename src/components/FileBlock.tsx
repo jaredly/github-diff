@@ -176,6 +176,13 @@ const FileBlock = memo(function FileBlock({
         <span className="text-green-500 text-sm">+{additions}</span>
         <span className="text-red-500 text-sm">-{deletions}</span>
       </div>
+
+      {!isCollapsed && category?.bucket === 'must_review' && category?.reviewNote && (
+        <div className="px-4 py-2 bg-error/10 border-b border-base-300 text-sm text-base-content">
+          <span className="font-medium text-error">Review note: </span>
+          {category.reviewNote}
+        </div>
+      )}
       
       {!isCollapsed && (
         <div className="overflow-x-auto">

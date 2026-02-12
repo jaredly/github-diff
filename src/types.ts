@@ -70,6 +70,8 @@ export interface FileCategory {
   path: string
   bucket: FileBucket
   reason: string
+  /** One or two sentences for must_review files, shown above the file when reviewing */
+  reviewNote?: string
 }
 
 // Diff response from API

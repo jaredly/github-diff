@@ -61,6 +61,7 @@ interface FileCategory {
   path: string
   bucket: FileBucket
   reason: string
+  reviewNote?: string
 }
 
 interface SessionState {

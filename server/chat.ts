@@ -679,6 +679,18 @@ interface FileCategory {
   path: string
   bucket: FileBucket
   reason: string
+  reviewNote?: string
+}
+
+function normalizeCategory(row: Record<string, unknown>): FileCategory {
+  const cat: FileCategory = {
+    path: String(row.path ?? ''),
+    bucket: (row.bucket as FileCategory['bucket']) ?? 'must_review',
+    reason: String(row.reason ?? '')
+  }
+  const note = row.review_note ?? row.reviewNote
+  if (typeof note === 'string' && note.trim()) cat.reviewNote = note.trim()
+  return cat
 }
 
 // Run categorization via ACP (same binary as chat, e.g. codex-acp) so auth is consistent
@@ -717,7 +729,8 @@ async function categorizeViaAcp(
     const outputText = client.getOutput()
     const jsonMatch = outputText.match(/\[[\s\S]*\]/)
     if (!jsonMatch) throw new Error('No JSON array found in ACP response')
-    const categories = JSON.parse(jsonMatch[0]) as FileCategory[]
+    const raw = JSON.parse(jsonMatch[0]) as Array<Record<string, unknown>>
+    const categories = raw.map(normalizeCategory)
     const validBuckets = ['must_review', 'skim', 'cosmetic']
     for (const cat of categories) {
       if (!cat.path || !validBuckets.includes(cat.bucket)) {
@@ -774,10 +787,11 @@ Respond with a JSON array where each object has:
 - "path": the file path
 - "bucket": one of "must_review", "skim", or "cosmetic"
 - "reason": a brief explanation (1 sentence)
+- "review_note": (only for must_review) one or two sentences to show above the file when reviewing: what to focus on or why it matters. Omit for skim/cosmetic.
 
 IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
 [
-  {"path": "src/auth.ts", "bucket": "must_review", "reason": "Security-sensitive authentication logic changes"},
+  {"path": "src/auth.ts", "bucket": "must_review", "reason": "Security-sensitive authentication logic changes", "review_note": "Check that session handling and token validation are correct; look for any new code paths that could bypass auth."},
   {"path": "package.json", "bucket": "skim", "reason": "Dependency updates"},
   {"path": "src/types.ts", "bucket": "cosmetic", "reason": "Type definitions only"}
 ]`
@@ -845,8 +859,9 @@ IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
           throw new Error('No JSON array found in response')
         }
         
-        const categories = JSON.parse(jsonMatch[0]) as FileCategory[]
-        
+        const raw = JSON.parse(jsonMatch[0]) as Array<Record<string, unknown>>
+        const categories = raw.map(normalizeCategory)
+
         // Validate the response
         const validBuckets = ['must_review', 'skim', 'cosmetic']
         for (const cat of categories) {
@@ -854,7 +869,7 @@ IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
             throw new Error(`Invalid category entry: ${JSON.stringify(cat)}`)
           }
         }
-        
+
         // Add any files that weren't categorized as "must_review" (safe default)
         const categorizedPaths = new Set(categories.map(c => c.path))
         for (const file of files) {
@@ -866,7 +881,7 @@ IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
             })
           }
         }
-        
+
         resolve(categories)
       } catch (parseError) {
         console.error('Failed to parse categorization response:', output)
