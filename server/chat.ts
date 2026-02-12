@@ -685,10 +685,19 @@ IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
 
   return new Promise((resolve, reject) => {
     // Always use CLI mode for categorization (simpler, no session management needed)
-    const cliConfig = agentConfig.type === 'cli' 
-      ? agentConfig 
-      : (AGENTS['claude-cli'] || AGENTS['codex-cli'])
-    
+    let cliConfig: CliAgentConfig | undefined = agentConfig.type === 'cli'
+      ? (agentConfig as CliAgentConfig)
+      : (AGENTS['claude-cli'] || AGENTS['codex-cli']) as CliAgentConfig | undefined
+
+    // If prompt is large and selected CLI uses arg mode, prefer stdin mode to avoid ARG_MAX
+    const argMaxSafe = 120_000
+    if (prompt.length > argMaxSafe && cliConfig?.promptMode === 'arg') {
+      const stdinConfig = (AGENTS['claude-cli'] || AGENTS['codex-cli']) as CliAgentConfig | undefined
+      if (stdinConfig?.promptMode === 'stdin' && commandExists(stdinConfig.command)) {
+        cliConfig = stdinConfig
+      }
+    }
+
     if (!cliConfig || cliConfig.type !== 'cli') {
       reject(new Error('No CLI agent available for categorization'))
       return
@@ -716,7 +725,12 @@ IMPORTANT: Respond ONLY with the JSON array, no other text. Example:
 
     proc.on('close', (code) => {
       if (code !== 0) {
-        reject(new Error(errorOutput || `Process exited with code ${code}`))
+        const stderrTrim = errorOutput.trim()
+        const stdoutTrim = output.trim()
+        const msg = stderrTrim || stdoutTrim || `Process exited with code ${code}`
+        const detail = [stderrTrim && `stderr: ${stderrTrim}`, stdoutTrim && `stdout: ${stdoutTrim}`].filter(Boolean).join('; ')
+        if (detail) console.error(`Categorization failed (exit ${code}): ${detail.slice(0, 2000)}`)
+        reject(new Error(msg.slice(0, 500)))
         return
       }
 
