@@ -105,6 +105,20 @@ interface ActiveCommentLine {
   side: 'LEFT' | 'RIGHT'
 }
 
+// Get the display path for a file, handling /dev/null for deleted/new files
+function getDisplayPath(file: DiffFile): string {
+  // For deleted files, file.to is /dev/null, so use file.from
+  if (file.to === '/dev/null' || !file.to) {
+    return file.from
+  }
+  // For new files, file.from is /dev/null, so use file.to
+  if (file.from === '/dev/null' || !file.from) {
+    return file.to
+  }
+  // For normal/renamed files, prefer file.to (the new name)
+  return file.to
+}
+
 export default function FileBlock({ 
   file, 
   isCollapsed, 
@@ -115,7 +129,7 @@ export default function FileBlock({
   ignoreWhitespace 
 }: FileBlockProps) {
   const [activeCommentLine, setActiveCommentLine] = useState<ActiveCommentLine | null>(null)
-  const filePath = file.to || file.from
+  const filePath = getDisplayPath(file)
   const language = getLanguage(filePath)
   
   const additions = file.additions || 0
