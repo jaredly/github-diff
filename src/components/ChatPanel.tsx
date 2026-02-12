@@ -298,6 +298,21 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
         case 'tool_call_update':
           // ACP: Tool call status update (could show completion)
           break
+
+        case 'permission_denied':
+          // ACP: Agent tried to do something that's blocked
+          setMessages(prev => {
+            const lastMsg = prev[prev.length - 1]
+            if (lastMsg?.role === 'assistant' && lastMsg.id.startsWith('streaming-')) {
+              const notice = `\n\n*⚠️ Blocked: ${data.title} - ${data.reason}*`
+              return [
+                ...prev.slice(0, -1),
+                { ...lastMsg, content: lastMsg.content + notice }
+              ]
+            }
+            return prev
+          })
+          break
           
         case 'cancelled':
           setSending(false)

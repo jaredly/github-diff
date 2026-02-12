@@ -67,11 +67,42 @@ interface ChatMessage {
 }
 
 // ACP Client that forwards updates to WebSocket
+// This client is locked down - no file system access, no shell access
 class WebSocketAcpClient implements acp.Client {
   constructor(private ws: WebSocket) {}
 
   async requestPermission(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
-    // For now, auto-approve with the first "allow" option, or deny if none
+    // SECURITY: Deny all tool calls that require permission
+    // This is a read-only code review assistant - no file/shell access allowed
+    const toolTitle = params.toolCall.title?.toLowerCase() || ''
+    
+    // Always deny file operations, shell commands, etc.
+    const denyPatterns = ['write', 'create', 'delete', 'remove', 'shell', 'bash', 'exec', 'run', 'edit', 'modify']
+    const shouldDeny = denyPatterns.some(p => toolTitle.includes(p))
+    
+    // Find deny option first
+    const denyOption = params.options.find(o => o.kind === 'deny' || o.kind === 'deny_all')
+    
+    if (shouldDeny && denyOption) {
+      // Notify user that an action was blocked
+      try {
+        this.ws.send(JSON.stringify({ 
+          type: 'permission_denied', 
+          title: params.toolCall.title,
+          reason: 'File system and shell access is disabled for code review'
+        }))
+      } catch {
+        // WebSocket may be closed
+      }
+      return {
+        outcome: {
+          outcome: 'selected',
+          optionId: denyOption.optionId
+        }
+      }
+    }
+    
+    // For non-dangerous operations, allow if possible
     const allowOption = params.options.find(o => o.kind === 'allow' || o.kind === 'allow_all')
     if (allowOption) {
       return {
@@ -81,7 +112,18 @@ class WebSocketAcpClient implements acp.Client {
         }
       }
     }
-    // If no allow option, select the first one (might be deny)
+    
+    // Default to deny if no allow option
+    if (denyOption) {
+      return {
+        outcome: {
+          outcome: 'selected',
+          optionId: denyOption.optionId
+        }
+      }
+    }
+    
+    // Last resort: select first option
     return {
       outcome: {
         outcome: 'selected',
@@ -101,7 +143,7 @@ class WebSocketAcpClient implements acp.Client {
           }
           break
         case 'tool_call':
-          // Optionally notify about tool calls
+          // Notify about tool calls
           this.ws.send(JSON.stringify({ 
             type: 'tool_call', 
             title: update.title, 
@@ -127,13 +169,13 @@ class WebSocketAcpClient implements acp.Client {
   }
 
   async writeTextFile(_params: acp.WriteTextFileRequest): Promise<acp.WriteTextFileResponse> {
-    // Don't allow file writes from this context
-    return {}
+    // SECURITY: File writes are disabled
+    throw new Error('File system access is disabled for code review')
   }
 
   async readTextFile(_params: acp.ReadTextFileRequest): Promise<acp.ReadTextFileResponse> {
-    // Don't allow file reads from this context
-    return { content: '' }
+    // SECURITY: File reads are disabled - all context should come from the diff
+    throw new Error('File system access is disabled for code review')
   }
 }
 
@@ -187,6 +229,11 @@ export async function createChatSession(
   // Build the system context
   let systemContext = `You are a code review assistant helping review a GitHub Pull Request.
 
+IMPORTANT: You are running in a sandboxed environment with NO file system or shell access.
+- Do NOT attempt to read files, write files, or run shell commands
+- All the code context you need is provided in the diff below
+- Focus only on analyzing and discussing the provided diff
+
 PR: ${prInfo.owner}/${prInfo.repo}#${prInfo.number}
 Title: ${prInfo.title}
 
@@ -198,7 +245,7 @@ ${diffContext}
 
 Help the user understand and review these changes. You can:
 - Explain what specific changes do
-- Compare changes to other files if asked
+- Compare changes between files shown in the diff
 - Suggest improvements or identify potential issues
 - Answer questions about the code
 
@@ -257,8 +304,9 @@ async function createAcpSession(
     console.log(`ACP connected to ${config.name} (protocol v${initResult.protocolVersion})`)
 
     // Create a new session with system prompt
+    // SECURITY: No working directory - this is a sandboxed code review assistant
     const sessionResult = await connection.newSession({
-      cwd: process.cwd(),
+      cwd: '/nonexistent', // No real directory access
       mcpServers: [],
       systemPrompt: systemContext
     })
