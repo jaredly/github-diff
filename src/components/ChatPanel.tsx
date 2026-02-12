@@ -57,6 +57,10 @@ function saveMessages(prInfo: PRInfo | null, messages: Message[]): void {
   }
 }
 
+const MIN_HEIGHT = 200
+const MAX_HEIGHT = 800
+const DEFAULT_HEIGHT = 350
+
 const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: ChatPanelProps) {
   const [agents, setAgents] = useState<Agent[]>([])
   const [selectedAgent, setSelectedAgent] = useState<string>('')
@@ -67,9 +71,44 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
   const [messages, setMessages] = useState<Message[]>(() => loadMessages(prInfo))
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  const [panelHeight, setPanelHeight] = useState(DEFAULT_HEIGHT)
+  const [isDragging, setIsDragging] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+
+  // Handle drag resize
+  const handleMouseDown = useCallback((e: React.MouseEvent) => {
+    e.preventDefault()
+    setIsDragging(true)
+  }, [])
+
+  useEffect(() => {
+    if (!isDragging) return
+
+    // Add class to body to prevent text selection and change cursor
+    document.body.classList.add('resize-dragging')
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const newHeight = window.innerHeight - e.clientY
+      setPanelHeight(Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, newHeight)))
+    }
+
+    const handleMouseUp = () => {
+      setIsDragging(false)
+      document.body.classList.remove('resize-dragging')
+    }
+
+    document.addEventListener('mousemove', handleMouseMove)
+    document.addEventListener('mouseup', handleMouseUp)
+
+    return () => {
+      document.removeEventListener('mousemove', handleMouseMove)
+      document.removeEventListener('mouseup', handleMouseUp)
+      document.body.classList.remove('resize-dragging')
+    }
+  }, [isDragging])
 
   // Load messages when prInfo changes
   useEffect(() => {
@@ -309,9 +348,21 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
   }
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 bg-base-200 border-t border-base-300 shadow-lg z-50 flex flex-col" style={{ height: '350px' }}>
+    <div 
+      ref={panelRef}
+      className="fixed bottom-0 left-0 right-0 bg-base-200 border-t border-base-300 shadow-lg z-50 flex flex-col" 
+      style={{ height: `${panelHeight}px` }}
+    >
+      {/* Drag handle */}
+      <div
+        className={`absolute top-0 left-0 right-0 h-2 cursor-ns-resize hover:bg-primary/20 transition-colors ${isDragging ? 'bg-primary/30' : ''}`}
+        onMouseDown={handleMouseDown}
+      >
+        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-1 bg-base-content/30 rounded-full" />
+      </div>
+      
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-2 bg-base-300 border-b border-base-300">
+      <div className="flex items-center justify-between px-4 py-2 bg-base-300 border-b border-base-300 mt-2">
         <div className="flex items-center gap-2">
           <span className="font-semibold">AI Assistant</span>
           {connected && (
@@ -341,34 +392,31 @@ const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: C
           {/* Show previous chat history if exists */}
           {messages.length > 0 && (
             <div className="max-w-2xl mx-auto mb-4 space-y-3 pb-4 border-b border-base-300">
-              <div className="text-xs text-base-content/60 text-center">Previous conversation</div>
-              {messages.slice(-5).map(msg => (
+              <div className="text-xs text-base-content/60 text-center sticky top-0 bg-base-200 py-1">
+                Previous conversation ({messages.length} messages)
+              </div>
+              {messages.map(msg => (
                 <div
                   key={msg.id}
                   className={`chat ${msg.role === 'user' ? 'chat-end' : 'chat-start'}`}
                 >
-                  <div className={`chat-bubble chat-bubble-sm ${
+                  <div className={`chat-bubble ${
                     msg.role === 'user' 
                       ? 'chat-bubble-primary' 
                       : msg.role === 'system'
                       ? 'chat-bubble-info'
                       : ''
-                  } max-w-[85%] text-sm opacity-75`}>
+                  } max-w-[85%]`}>
                     {msg.role === 'assistant' ? (
                       <div className="prose prose-sm prose-invert max-w-none">
-                        <ReactMarkdown>{msg.content.length > 200 ? msg.content.slice(0, 200) + '...' : msg.content}</ReactMarkdown>
+                        <ReactMarkdown>{msg.content}</ReactMarkdown>
                       </div>
                     ) : (
-                      msg.content.length > 100 ? msg.content.slice(0, 100) + '...' : msg.content
+                      msg.content
                     )}
                   </div>
                 </div>
               ))}
-              {messages.length > 5 && (
-                <div className="text-xs text-base-content/60 text-center">
-                  + {messages.length - 5} more messages
-                </div>
-              )}
             </div>
           )}
           

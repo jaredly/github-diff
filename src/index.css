@@ -104,3 +104,13 @@ pre[class*="language-"] {
 .chat-bubble .prose a {
   @apply text-primary underline;
 }
+
+/* Prevent text selection during panel resize */
+.resize-dragging {
+  user-select: none;
+  cursor: ns-resize !important;
+}
+
+.resize-dragging * {
+  cursor: ns-resize !important;
+}
