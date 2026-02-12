@@ -60,7 +60,7 @@ function App() {
   const [error, setError] = useState<string | null>(null)
   const [chatOpen, setChatOpen] = useState(false)
   const [sessionLoaded, setSessionLoaded] = useState(false)
-  const [viewFilter, setViewFilter] = useState<ViewFilter>('all')
+  const [viewFilter, setViewFilter] = useState<ViewFilter>('must_review')
   const [categories, setCategories] = useState<FileCategory[]>([])
   const diffViewerRef = useRef<DiffViewerHandle>(null)
 
