@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef, useCallback, memo } from 'react'
+import ReactMarkdown from 'react-markdown'
+import type { PRInfo } from '../types'
 
 interface Agent {
   id: string
@@ -9,28 +11,83 @@ interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
-  timestamp: Date
+  timestamp: string // Use string for JSON serialization
 }
 
 interface ChatPanelProps {
   files: string[]
+  prInfo: PRInfo | null
   isOpen: boolean
   onToggle: () => void
 }
 
-const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanelProps) {
+// Storage key for chat history
+function getChatStorageKey(prInfo: PRInfo | null): string | null {
+  if (!prInfo) return null
+  return `chat-history-${prInfo.owner}-${prInfo.repo}-${prInfo.number}`
+}
+
+// Load messages from localStorage
+function loadMessages(prInfo: PRInfo | null): Message[] {
+  const key = getChatStorageKey(prInfo)
+  if (!key) return []
+  try {
+    const stored = localStorage.getItem(key)
+    if (stored) {
+      return JSON.parse(stored)
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return []
+}
+
+// Save messages to localStorage
+function saveMessages(prInfo: PRInfo | null, messages: Message[]): void {
+  const key = getChatStorageKey(prInfo)
+  if (!key) return
+  try {
+    // Filter out streaming messages and limit history
+    const toSave = messages
+      .filter(m => !m.id.startsWith('streaming-'))
+      .slice(-100) // Keep last 100 messages
+    localStorage.setItem(key, JSON.stringify(toSave))
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+const ChatPanel = memo(function ChatPanel({ files, prInfo, isOpen, onToggle }: ChatPanelProps) {
   const [agents, setAgents] = useState<Agent[]>([])
   const [selectedAgent, setSelectedAgent] = useState<string>('')
   const [selectedFiles, setSelectedFiles] = useState<string[]>([])
   const [useAllFiles, setUseAllFiles] = useState(true)
   const [connected, setConnected] = useState(false)
   const [connecting, setConnecting] = useState(false)
-  const [messages, setMessages] = useState<Message[]>([])
+  const [messages, setMessages] = useState<Message[]>(() => loadMessages(prInfo))
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const wsRef = useRef<WebSocket | null>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  // Load messages when prInfo changes
+  useEffect(() => {
+    if (prInfo && !connected) {
+      const loaded = loadMessages(prInfo)
+      if (loaded.length > 0) {
+        setMessages(loaded)
+      }
+    }
+  }, [prInfo, connected])
+
+  // Save messages when they change (debounced)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      saveMessages(prInfo, messages)
+    }, 500)
+    return () => clearTimeout(timer)
+  }, [messages, prInfo])
 
   // Fetch available agents
   useEffect(() => {
@@ -80,11 +137,12 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
         case 'session-created':
           setConnected(true)
           setConnecting(false)
-          setMessages([{
+          // Append connection message to existing history
+          setMessages(prev => [...prev, {
             id: crypto.randomUUID(),
             role: 'system',
             content: `Connected to ${data.agentName}. Ask me anything about the diff!`,
-            timestamp: new Date()
+            timestamp: new Date().toISOString()
           }])
           break
           
@@ -147,7 +205,7 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
               id: crypto.randomUUID(),
               role: 'system',
               content: `Error: ${data.message}`,
-              timestamp: new Date()
+              timestamp: new Date().toISOString()
             }]
           })
           break
@@ -158,7 +216,7 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
             id: crypto.randomUUID(),
             role: 'system',
             content: 'Disconnected.',
-            timestamp: new Date()
+            timestamp: new Date().toISOString()
           }])
           break
       }
@@ -182,8 +240,15 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
       wsRef.current = null
     }
     setConnected(false)
-    setMessages([])
   }, [])
+
+  const clearHistory = useCallback(() => {
+    setMessages([])
+    const key = getChatStorageKey(prInfo)
+    if (key) {
+      localStorage.removeItem(key)
+    }
+  }, [prInfo])
 
   const sendMessage = useCallback(() => {
     if (!input.trim() || !wsRef.current || sending) return
@@ -192,7 +257,7 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
       id: crypto.randomUUID(),
       role: 'user',
       content: input.trim(),
-      timestamp: new Date()
+      timestamp: new Date().toISOString()
     }
     
     setMessages(prev => [...prev, userMessage])
@@ -203,7 +268,7 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
       id: 'streaming-' + crypto.randomUUID(),
       role: 'assistant',
       content: '',
-      timestamp: new Date()
+      timestamp: new Date().toISOString()
     }])
     
     wsRef.current.send(JSON.stringify({
@@ -254,6 +319,11 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
           )}
         </div>
         <div className="flex items-center gap-2">
+          {messages.length > 0 && (
+            <button className="btn btn-xs btn-ghost text-error" onClick={clearHistory} title="Clear chat history">
+              Clear
+            </button>
+          )}
           {connected && (
             <button className="btn btn-xs btn-ghost" onClick={disconnect}>
               Disconnect
@@ -268,6 +338,40 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
       {!connected ? (
         /* Connection UI */
         <div className="flex-1 p-4 overflow-auto">
+          {/* Show previous chat history if exists */}
+          {messages.length > 0 && (
+            <div className="max-w-2xl mx-auto mb-4 space-y-3 pb-4 border-b border-base-300">
+              <div className="text-xs text-base-content/60 text-center">Previous conversation</div>
+              {messages.slice(-5).map(msg => (
+                <div
+                  key={msg.id}
+                  className={`chat ${msg.role === 'user' ? 'chat-end' : 'chat-start'}`}
+                >
+                  <div className={`chat-bubble chat-bubble-sm ${
+                    msg.role === 'user' 
+                      ? 'chat-bubble-primary' 
+                      : msg.role === 'system'
+                      ? 'chat-bubble-info'
+                      : ''
+                  } max-w-[85%] text-sm opacity-75`}>
+                    {msg.role === 'assistant' ? (
+                      <div className="prose prose-sm prose-invert max-w-none">
+                        <ReactMarkdown>{msg.content.length > 200 ? msg.content.slice(0, 200) + '...' : msg.content}</ReactMarkdown>
+                      </div>
+                    ) : (
+                      msg.content.length > 100 ? msg.content.slice(0, 100) + '...' : msg.content
+                    )}
+                  </div>
+                </div>
+              ))}
+              {messages.length > 5 && (
+                <div className="text-xs text-base-content/60 text-center">
+                  + {messages.length - 5} more messages
+                </div>
+              )}
+            </div>
+          )}
+          
           <div className="max-w-md mx-auto space-y-4">
             <div className="form-control">
               <label className="label">
@@ -357,8 +461,16 @@ const ChatPanel = memo(function ChatPanel({ files, isOpen, onToggle }: ChatPanel
                     : msg.role === 'system'
                     ? 'chat-bubble-info'
                     : ''
-                } ${msg.content === '' ? 'opacity-50' : ''}`}>
-                  {msg.content || (
+                } ${msg.content === '' ? 'opacity-50' : ''} max-w-[85%]`}>
+                  {msg.content ? (
+                    msg.role === 'assistant' ? (
+                      <div className="prose prose-sm prose-invert max-w-none">
+                        <ReactMarkdown>{msg.content}</ReactMarkdown>
+                      </div>
+                    ) : (
+                      msg.content
+                    )
+                  ) : (
                     <span className="loading loading-dots loading-sm"></span>
                   )}
                 </div>

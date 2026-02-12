@@ -97,6 +97,7 @@ function App() {
       {/* AI Chat Panel */}
       <ChatPanel
         files={filePaths}
+        prInfo={prInfo}
         isOpen={chatOpen}
         onToggle={toggleChat}
       />

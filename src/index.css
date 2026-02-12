@@ -68,3 +68,39 @@ pre[class*="language-"] {
 .divider-horizontal {
   @apply h-6 self-center;
 }
+
+/* Chat markdown styling */
+.chat-bubble .prose {
+  @apply text-inherit;
+}
+
+.chat-bubble .prose pre {
+  @apply bg-base-300 rounded-lg p-2 my-2 overflow-x-auto;
+}
+
+.chat-bubble .prose code {
+  @apply bg-base-300 px-1 rounded text-sm;
+}
+
+.chat-bubble .prose pre code {
+  @apply bg-transparent p-0;
+}
+
+.chat-bubble .prose p {
+  @apply my-1;
+}
+
+.chat-bubble .prose ul,
+.chat-bubble .prose ol {
+  @apply my-1 pl-4;
+}
+
+.chat-bubble .prose h1,
+.chat-bubble .prose h2,
+.chat-bubble .prose h3 {
+  @apply mt-2 mb-1 font-semibold;
+}
+
+.chat-bubble .prose a {
+  @apply text-primary underline;
+}
